@@ -4,11 +4,11 @@ Application Configuration
 Pydantic BaseSettings for type-safe, environment-driven configuration.
 """
 
-from pydantic_settings import BaseSettings
-from pydantic import Field
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
+from pydantic_settings import BaseSettings
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -83,8 +83,12 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
 
-    # ── Rate Limiting ──────────────────────────────────────────────
+    # ── Rate Limiting & CORS ───────────────────────────────────────
     rate_limit_per_minute: int = 30
+    cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:8501", "http://127.0.0.1:8501"],
+        description="Allowed CORS origins for browser clients",
+    )
 
     # ── Observability ──────────────────────────────────────────────
     langchain_tracing_v2: bool = False

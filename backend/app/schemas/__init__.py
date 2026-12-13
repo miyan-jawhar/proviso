@@ -1,8 +1,9 @@
 """Pydantic v2 Schemas — Auth, Query, Feedback."""
 
-from pydantic import BaseModel, Field
-from typing import Literal, Optional
 from datetime import datetime
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field
 
 
 # ── Auth Schemas ───────────────────────────────────────────────────

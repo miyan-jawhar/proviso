@@ -1,5 +1,5 @@
-from types import SimpleNamespace
 import unittest
+from types import SimpleNamespace
 
 from app.agents.finance_agent import (
     _build_standard_metric_query,

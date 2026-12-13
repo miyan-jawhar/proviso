@@ -5,7 +5,7 @@ Shared TypedDict state for the LangGraph multi-agent supervisor.
 """
 
 import operator
-from typing import TypedDict, Annotated
+from typing import Annotated, TypedDict
 
 
 class AgentState(TypedDict):

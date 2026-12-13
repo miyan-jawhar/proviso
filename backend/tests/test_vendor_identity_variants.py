@@ -5,11 +5,13 @@ import sys
 import unittest
 from pathlib import Path
 
-
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY_ROOT))
 
-from evaluation.evaluate_vendor_identity_variants import evaluate_variant_cases, load_variant_cases  # noqa: E402
+from evaluation.evaluate_vendor_identity_variants import (  # noqa: E402
+    evaluate_variant_cases,
+    load_variant_cases,
+)
 
 
 class VendorIdentityVariantTests(unittest.TestCase):

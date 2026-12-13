@@ -9,15 +9,16 @@ Features: SQL guardrails, self-correction loop, query logging for XAI.
 import ast
 import json
 import re
-from langchain_core.messages import SystemMessage, HumanMessage
+
 from langchain_community.utilities import SQLDatabase
+from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import create_engine, event
 from sqlalchemy.pool import NullPool
-from app.agents.state import AgentState
-from app.agents.review import build_review_escalation
-from app.core.security import SQLValidationError, validate_sql_query
-from app.agents.llm_utils import response_text
 
+from app.agents.llm_utils import response_text
+from app.agents.review import build_review_escalation
+from app.agents.state import AgentState
+from app.core.security import SQLValidationError, validate_sql_query
 
 # Blocked SQL keywords (case-insensitive)
 BLOCKED_KEYWORDS = re.compile(
@@ -334,10 +335,11 @@ def _monthly_cap_response(
             ),
         )
 
-    analysis = _format_monthly_cap_analysis(results, cap_term)
+    analysis, cap_breach_result = _format_monthly_cap_analysis(results, cap_term)
     updated_context = dict(context)
     updated_context["finance_findings"] = analysis
     updated_context["sql_results"] = str(results)[:2000]
+    updated_context["cap_breach_result"] = cap_breach_result
 
     return {
         "messages": [{"role": "finance_agent", "content": analysis}],
@@ -516,7 +518,8 @@ def _build_monthly_cap_sql(contract_cap_terms: list[dict], dialect: str) -> tupl
     unique_terms = {
         (
             term.get("vendor_name"),
-            term.get("monthly_cap_inr"),
+            term.get("monthly_cap_amount") or term.get("monthly_cap_inr"),
+            term.get("currency", "INR"),
             term.get("effective_date"),
             term.get("expiry_date"),
         )
@@ -525,7 +528,7 @@ def _build_monthly_cap_sql(contract_cap_terms: list[dict], dialect: str) -> tupl
     if len(unique_terms) != 1:
         raise ValueError("Monthly cap evidence is ambiguous across contract terms.")
 
-    vendor_name, monthly_cap, effective_date, expiry_date = unique_terms.pop()
+    vendor_name, monthly_cap, currency, effective_date, expiry_date = unique_terms.pop()
     if not isinstance(vendor_name, str) or not isinstance(monthly_cap, (int, float)):
         raise ValueError("Monthly cap evidence lacks a vendor name or numeric cap.")
     if not _is_iso_date(effective_date) or not _is_iso_date(expiry_date):
@@ -554,21 +557,38 @@ def _build_monthly_cap_sql(contract_cap_terms: list[dict], dialect: str) -> tupl
         {
             "vendor_name": vendor_name,
             "monthly_cap_inr": cap,
+            "currency": currency,
             "effective_date": effective_date,
             "expiry_date": expiry_date,
         },
     )
 
 
-def _format_monthly_cap_analysis(results, cap_term: dict) -> str:
-    """Return an auditable conclusion from the deterministic SQL result set."""
+def _format_monthly_cap_analysis(results, cap_term: dict) -> tuple[str, dict]:
+    """Return an auditable conclusion and structured breach summary."""
     try:
         rows = ast.literal_eval(results) if isinstance(results, str) else results
     except (SyntaxError, ValueError):
         rows = []
-    breach_count = len(rows) if isinstance(rows, list) else 0
+    rows_list = rows if isinstance(rows, list) else []
+    breach_count = len(rows_list)
     vendor_name = cap_term["vendor_name"]
     cap = cap_term["monthly_cap_inr"]
+    currency = cap_term.get("currency", "INR")
+
+    breach_months = [str(row[1]) for row in rows_list if len(row) >= 5]
+    excesses = [float(row[4]) for row in rows_list if len(row) >= 5]
+    max_excess = round(max(excesses), 2) if excesses else 0.0
+    total_excess = round(sum(excesses), 2) if excesses else 0.0
+
+    cap_breach_result = {
+        "vendor_name": vendor_name,
+        "monthly_cap": cap,
+        "currency": currency,
+        "breach_months": breach_months,
+        "max_excess_amount": max_excess,
+        "total_excess_amount": total_excess,
+    }
 
     if breach_count:
         conclusion = (
@@ -579,15 +599,16 @@ def _format_monthly_cap_analysis(results, cap_term: dict) -> str:
         conclusion = "NO BREACH FOUND: no calendar-month aggregate exceeded the cited cap."
         risk_level = "LOW"
 
-    return (
+    analysis = (
         "FINDINGS:\n"
         f"- Vendor: {vendor_name}\n"
-        f"- Cited monthly cap: INR {cap:,}\n"
+        f"- Cited monthly cap: {currency} {cap:,}\n"
         f"- Contract term evaluated: {cap_term['effective_date']} to {cap_term['expiry_date']}\n"
         f"- {conclusion}\n"
         f"- Read-only monthly aggregation result: {results}\n"
         f"RISK_LEVEL: {risk_level}"
     )
+    return analysis, cap_breach_result
 
 
 def _is_iso_date(value) -> bool:

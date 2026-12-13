@@ -1,7 +1,5 @@
 import unittest
 
-from langchain_core.documents import Document
-
 from app.agents.legal_agent import (
     _add_vendor_cap_evidence,
     _deterministic_contract_analysis,
@@ -12,6 +10,7 @@ from app.agents.legal_agent import (
 from app.agents.review import build_review_escalation
 from app.agents.supervisor import create_supervisor_node
 from app.schemas import QueryResponse
+from langchain_core.documents import Document
 
 
 class _NeverCallLLM:

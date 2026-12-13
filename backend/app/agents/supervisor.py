@@ -7,11 +7,12 @@ to the appropriate specialist agent (Legal or Finance).
 
 import json
 import re
-from langchain_core.messages import SystemMessage, HumanMessage
-from app.agents.state import AgentState
-from app.agents.review import build_review_escalation
-from app.agents.llm_utils import response_text
 
+from langchain_core.messages import HumanMessage, SystemMessage
+
+from app.agents.llm_utils import response_text
+from app.agents.review import build_review_escalation
+from app.agents.state import AgentState
 
 SUPERVISOR_SYSTEM_PROMPT = """You are an Enterprise Operations Supervisor AI for a global corporation.
 Your role is to analyze incoming queries and route them to the appropriate specialist agent.
@@ -105,13 +106,25 @@ def create_supervisor_node(llm):
                 "review_escalations": [],
             }
 
-        # Route to Risk Synthesizer once both specialist agents have contributed
-        if (
-            _both_agents_have_run(messages)
-            and not _risk_synthesizer_already_ran(messages)
-            and not context.get("abstentions")
-        ):
-            return _route_response("risk_synthesizer", context, iteration)
+        # Route to Risk Synthesizer once both specialist agents have contributed,
+        # then finish cleanly once synthesis completes.
+        if _both_agents_have_run(messages) and not context.get("abstentions"):
+            if not _risk_synthesizer_already_ran(messages):
+                return _route_response("risk_synthesizer", context, iteration)
+            return {
+                "next_node": "FINISH",
+                "final_report": _compile_final_report(state),
+                "iteration_count": iteration + 1,
+                "context_data": context,
+                "messages": [{
+                    "role": "supervisor",
+                    "content": "Compiled multi-agent evidence with risk synthesis scorecard.",
+                }],
+                "cited_sources": [],
+                "sql_queries": [],
+                "error_log": [],
+                "review_escalations": [],
+            }
 
         # Guard: prevent infinite loops
         if iteration >= 5:
@@ -252,7 +265,7 @@ def create_supervisor_node(llm):
             if next_agent not in ("legal_agent", "finance_agent", "FINISH"):
                 next_agent = "FINISH"
 
-        except (json.JSONDecodeError, Exception) as e:
+        except (json.JSONDecodeError, Exception):
             # Fallback: try to extract agent name from free text
             content_lower = content.lower() if 'content' in dir() else ""
             if "legal" in content_lower:
@@ -290,6 +303,10 @@ def _compile_final_report(state: AgentState) -> str:
     messages = state.get("messages", [])
     sources = state.get("cited_sources", [])
     queries = state.get("sql_queries", [])
+    scorecard = (
+        state.get("context_data", {}).get("risk_scorecard")
+        or state.get("risk_scorecard")
+    )
 
     # Collect agent responses
     agent_responses = []
@@ -302,6 +319,21 @@ def _compile_final_report(state: AgentState) -> str:
 
     report_parts = ["## Analysis Report\n"]
     report_parts.extend(agent_responses)
+
+    if isinstance(scorecard, dict) and scorecard.get("overall_severity"):
+        score_lines = [
+            "### Risk Scorecard",
+            f"- **Overall Severity**: {scorecard['overall_severity']}",
+            f"- **Synthesis Method**: {scorecard.get('synthesis_method', 'deterministic')}",
+        ]
+        for dim in scorecard.get("risk_dimensions", []):
+            score_lines.append(
+                f"- **{dim.get('dimension', 'Dimension')} ({dim.get('severity', '?')})**: {dim.get('finding', '')}"
+            )
+        actions = scorecard.get("recommended_actions", [])
+        if actions:
+            score_lines.append("- **Recommended Actions**: " + "; ".join(actions))
+        report_parts.append("\n".join(score_lines))
 
     if sources:
         report_parts.append("\n### Sources Cited")

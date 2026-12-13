@@ -11,7 +11,6 @@ from app.config import get_settings
 from app.core.auth import hash_password
 from app.core.database import get_engine
 
-
 _DEMO_ADMIN_USERNAME = "admin"
 _PLACEHOLDER_ADMIN_HASH = "$argon2id$v=19$m=65536,t=3,p=4$placeholder_admin_hash"
 

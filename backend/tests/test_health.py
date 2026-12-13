@@ -1,7 +1,7 @@
 """Health response configuration tests that never expose provider secrets."""
 
-from types import SimpleNamespace
 import unittest
+from types import SimpleNamespace
 
 from app.routes.health import _deterministic_audit_status, _reasoning_status
 

@@ -77,12 +77,14 @@ def create_risk_synthesizer_node(llm=None):
             else:
                 cap_severity = "LOW"
 
+            currency = cap_breach.get("currency", "")
+            curr_prefix = f"{currency} " if currency else ""
             dimensions.append({
                 "dimension": "Cap Compliance",
                 "severity": cap_severity,
                 "finding": (
                     f"{len(breach_months)} month(s) exceed the contractual cap; "
-                    f"largest excess is {max_excess:,.0f} ({breach_ratio:.1%} over cap)."
+                    f"largest excess is {curr_prefix}{max_excess:,.0f} ({breach_ratio:.1%} over cap)."
                 ) if breach_months else "No cap breaches detected in contract-valid period.",
                 "evidence_type": "deterministic_sql",
                 "citations": [s.get("filename") for s in cited_sources if s.get("filename")],
@@ -151,6 +153,7 @@ def create_risk_synthesizer_node(llm=None):
                 ),
             }],
             "context_data": updated_context,
+            "risk_scorecard": scorecard,
             "cited_sources": [],
             "sql_queries": [],
             "error_log": [],

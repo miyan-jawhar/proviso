@@ -8,12 +8,16 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.schemas import UserRegister, UserLogin, TokenResponse, TokenRefresh
-from app.core.database import get_db
+
 from app.core.auth import (
-    hash_password, verify_password,
-    create_access_token, create_refresh_token, decode_token
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    hash_password,
+    verify_password,
 )
+from app.core.database import get_db
+from app.schemas import TokenRefresh, TokenResponse, UserLogin, UserRegister
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 

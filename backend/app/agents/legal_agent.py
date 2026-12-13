@@ -7,12 +7,12 @@ Outputs source citations (filename, page number, relevant clause) for XAI.
 
 import re
 
-from langchain_core.messages import SystemMessage, HumanMessage
 from langchain_core.documents import Document
-from app.agents.state import AgentState
-from app.agents.review import build_review_escalation
-from app.agents.llm_utils import response_text
+from langchain_core.messages import HumanMessage, SystemMessage
 
+from app.agents.llm_utils import response_text
+from app.agents.review import build_review_escalation
+from app.agents.state import AgentState
 
 LEGAL_SYSTEM_PROMPT = """You are an Enterprise Legal Compliance Auditor AI.
 Your role is to analyze vendor contracts and identify compliance risks.
@@ -39,66 +39,110 @@ For a billing-cap question, quote the cap, identify its monthly cadence, and
 state the cited contract page. Do not convert the cap into an invoice average.
 """
 
-# Matches multi-currency monthly cap clauses, e.g.:
-#   "maximum monthly billing cap of INR 5,00,000"
-#   "not to exceed $50,000 per month"
-#   "maximum monthly fee of £200,000"
-#   "not-to-exceed amount of EUR 62,000 per month"
+# Matches multi-currency monthly cap, ceiling, and recurring monthly fee clauses
+# while rejecting bare percentages (e.g. late-payment interest rates) and
+# non-monetary limits (e.g. "5 hours per month").
+_CURRENCY_PREFIX = (
+    r"(?:(?:INR|USD|GBP|EUR|AUD|CAD|CHF)\s+)?"
+    r"(?P<curr>INR|USD|GBP|EUR|AUD|CAD|CHF|£|\$|€|₹|Rs\.?)"
+)
+_CAP_AMOUNT = r"(?P<num>[0-9][0-9,]*(?:\.[0-9]+)?)(?!\s*%)(?:\s*(?P<scale>thousand|million|k|m))?"
+
 MONTHLY_CAP_PATTERN = re.compile(
-    r"""
+    rf"""
     (?:
-        # Pattern A: "cap/limit/fee/ceiling of [CURRENCY] AMOUNT"
-        # Handles: "maximum monthly billing cap of USD 45,000"
-        #          "not-to-exceed amount of EUR 62,000 per month"
-        #          "maximum monthly fee of £85,000"
+        # Form 1: explicit cap / ceiling / monthly fee keyword before amount
         (?:maximum\s+|not[\s\-]to[\s\-]exceed\s+)?
-        (?:monthly\s+)?
-        (?:billing\s+|service\s+|payment\s+|not[\s\-]to[\s\-]exceed\s+)?
-        (?:cap|limit|fee|amount|ceiling)
-        \s+of\s+
-        (?:(?:INR|USD|GBP|EUR|AUD|CAD)\s*)?   # optional ISO code
-        (?:£|\$|€|₹|Rs\.?)?\s*                 # optional symbol
-        ([0-9][0-9,]*(?:\.[0-9]+)?)
-        (?:\s*(?:thousand|million|k|M|lakh|crore))?
+        monthly\s+(?:[a-z\-]+\s+){{0,5}}?
+        (?:cap|limit|ceiling|fee|retainer|not[\s\-]to[\s\-]exceed(?:\s+amount)?)
+        (?:\s+(?:for\s+[^.,;\n]{{1,60}}?))?
+        \s+(?:of|is|at|shall\s+be)\s+
+        {_CURRENCY_PREFIX}\s*{_CAP_AMOUNT}
     |
-        # Pattern B: "not to exceed USD X [per month]"
-        # Handles: "total monthly not-to-exceed amount shall be USD 78,000 per month"
-        not[\s\-]to[\s\-]exceed\s+
-        (?:(?:INR|USD|GBP|EUR|AUD|CAD)\s*)?
-        (?:£|\$|€|₹|Rs\.?)?\s*
-        ([0-9][0-9,]*(?:\.[0-9]+)?)
-        (?:\s*(?:thousand|million|k|M|lakh|crore))?
-        (?:\s+per\s+month)?
+        # Form 2: "not to exceed [amount of] <CURRENCY> <AMOUNT> (...) per month"
+        (?:not[\s\-]to[\s\-]exceed|maximum(?:\s+(?:monthly|billing|fee|cap))?\s+of)
+        (?:\s+(?:amount|cap|limit|fee|ceiling)\s+of)?\s+
+        (?:(?:INR|USD|GBP|EUR|AUD|CAD|CHF)\s+)?
+        (?:INR|USD|GBP|EUR|AUD|CAD|CHF|£|\$|€|₹|Rs\.?)\s*
+        ([0-9][0-9,]*(?:\.[0-9]+)?)(?!\s*%)(?:\s*(thousand|million|k|m))?
+        (?:\s*\([^)]*\))?
+        \s*(?:per\s+month|each\s+month|/\s*mo(?:nth)?)
     |
-        # Pattern B2: "shall be USD 78,000 per month" (amount after currency code)
-        shall\s+be\s+
-        (?:INR|USD|GBP|EUR|AUD|CAD)\s*
-        (?:£|\$|€|₹|Rs\.?)?\s*
-        ([0-9][0-9,]*(?:\.[0-9]+)?)
-        (?:\s*(?:thousand|million|k|M|lakh|crore))?
-        \s+per\s+month
+        # Form 3: "<CURRENCY> <AMOUNT> monthly ... fee"
+        (?:(?:INR|USD|GBP|EUR|AUD|CAD|CHF)\s+)?
+        (?:INR|USD|GBP|EUR|AUD|CAD|CHF|£|\$|€|₹|Rs\.?)\s*
+        ([0-9][0-9,]*(?:\.[0-9]+)?)(?!\s*%)(?:\s*(thousand|million|k|m))?
+        \s+monthly\s+(?:consulting|service|services|retainer|management|billing)?\s*fee\b
     |
-        # Pattern C: original "monthly cap of INR X" (backward compat)
-        (?:maximum\s+)?monthly\s+(?:billing\s+)?cap\s+of\s+
-        (?:(?:INR|USD|GBP|EUR)\s*)?
-        (?:£|\$|€|₹|Rs\.?)?\s*
-        ([0-9][0-9,]*(?:\.[0-9]+)?)
+        # Form 4: "(monthly fee|fixed fee|retainer|installments) (of|at) <CURRENCY> <AMOUNT> (...) per month"
+        (?:monthly\s+(?:fee|retainer|installments?)|fixed\s+fee|retainer|installments?)\s+
+        (?:of|at|is)\s+
+        (?:(?:INR|USD|GBP|EUR|AUD|CAD|CHF)\s+)?
+        (?:INR|USD|GBP|EUR|AUD|CAD|CHF|£|\$|€|₹|Rs\.?)\s*
+        ([0-9][0-9,]*(?:\.[0-9]+)?)(?!\s*%)(?:\s*(thousand|million|k|m))?
+        (?:\s*\([^)]*\))?
+        \s*(?:per\s+month|each\s+month)
     )
     """,
     re.IGNORECASE | re.VERBOSE,
 )
 
+_CURRENCY_MAP = {
+    "$": "USD",
+    "usd": "USD",
+    "£": "GBP",
+    "gbp": "GBP",
+    "€": "EUR",
+    "eur": "EUR",
+    "₹": "INR",
+    "rs": "INR",
+    "rs.": "INR",
+    "inr": "INR",
+    "aud": "AUD",
+    "cad": "CAD",
+    "chf": "CHF",
+}
+
 
 def _extract_cap_amount(match: re.Match) -> int | None:
-    """Extract the numeric cap amount from any MONTHLY_CAP_PATTERN match group."""
+    """Extract the numeric cap amount (with optional k/m multiplier) from a match."""
+    num_str: str | None = None
+    scale_str: str | None = None
     for group in match.groups():
-        if group:
-            raw = group.replace(",", "")
-            try:
-                return int(float(raw))
-            except ValueError:
-                return None
-    return None
+        if not group:
+            continue
+        if re.fullmatch(r"[0-9][0-9,]*(?:\.[0-9]+)?", group):
+            if num_str is None:
+                num_str = group
+        elif group.lower() in {"k", "m", "thousand", "million"} and scale_str is None:
+            scale_str = group.lower()
+    if num_str is None:
+        return None
+    try:
+        value = float(num_str.replace(",", ""))
+    except ValueError:
+        return None
+    if scale_str in {"k", "thousand"}:
+        value *= 1_000
+    elif scale_str in {"m", "million"}:
+        value *= 1_000_000
+    return int(round(value))
+
+
+def _extract_cap_currency(match: re.Match, metadata: dict | None = None) -> str:
+    """Resolve currency ISO code from a matched cap snippet or chunk metadata."""
+    snippet = match.group(0)
+    curr_match = re.search(
+        r"\b(INR|USD|GBP|EUR|AUD|CAD|CHF)\b|(£|\$|€|₹|Rs\.?)",
+        snippet,
+        re.IGNORECASE,
+    )
+    if curr_match:
+        token = (curr_match.group(1) or curr_match.group(2)).lower()
+        return _CURRENCY_MAP.get(token, token.upper())
+    if metadata and isinstance(metadata.get("currency"), str):
+        return metadata["currency"].upper()
+    return "INR"
 
 
 def create_legal_node(llm, vectorstore, min_relevance_score: float = 0.40):
@@ -138,11 +182,19 @@ def create_legal_node(llm, vectorstore, min_relevance_score: float = 0.40):
             )
 
         # A fully named vendor is a deterministic scope constraint, not an LLM
-        # inference. Bind it to Chroma metadata before semantic retrieval so a
-        # generic phrase such as "overpaying" cannot displace the requested
-        # vendor's contract with an unrelated payment-terms passage.
-        retrieval_query, search_kwargs = _build_retrieval_plan(vectorstore, query)
-        unmatched_vendor = _unmatched_vendor_reference(vectorstore, query)
+        # inference. Inspect indexed vendor names once and bind exact matches to
+        # Chroma metadata before semantic retrieval so generic words such as
+        # "overpaying" cannot displace the requested vendor's contract.
+        vendor_names = _load_vendor_names(vectorstore)
+        matched_vendor = _match_vendor_from_inventory(vendor_names, query) if vendor_names is not None else None
+        unmatched_vendor = (
+            _unmatched_reference_from_inventory(vendor_names, query, matched_vendor)
+            if vendor_names
+            else None
+        )
+        retrieval_query, search_kwargs = _build_retrieval_plan(
+            vectorstore, query, matched_vendor=matched_vendor
+        )
         if unmatched_vendor:
             return _abstain_response(
                 state,
@@ -176,7 +228,9 @@ def create_legal_node(llm, vectorstore, min_relevance_score: float = 0.40):
         # a semantically related payment paragraph. If the top-k search missed
         # that clause, inspect the already-filtered vendor documents and add
         # the cited cap passage as deterministic evidence.
-        scored_results = _add_vendor_cap_evidence(vectorstore, query, scored_results)
+        scored_results = _add_vendor_cap_evidence(
+            vectorstore, query, scored_results, matched_vendor=matched_vendor
+        )
 
         if not scored_results:
             return _abstain_response(
@@ -244,7 +298,7 @@ def create_legal_node(llm, vectorstore, min_relevance_score: float = 0.40):
         # cap-compliance request instead of spending a free-tier model call to
         # restate it; Gemini remains the analyst for open-ended legal reviews.
         deterministic_analysis = _deterministic_contract_analysis(
-            vectorstore, query, scored_results
+            vectorstore, query, scored_results, matched_vendor=matched_vendor
         )
         if _is_monthly_cap_question(query) and contract_cap_terms:
             analysis = _format_contract_cap_analysis(contract_cap_terms)
@@ -325,27 +379,24 @@ def _has_unverified_material_document_claim(query: str) -> bool:
     return bool(re.search(document_signal, query, re.IGNORECASE) and re.search(material_decision, query, re.IGNORECASE))
 
 
-def _matched_vendor_name(vectorstore, query: str) -> str | None:
-    """Return an exact normalized legal vendor name from an explicit name span.
-
-    The previous token-subset matcher could bind ``Doyle Limited`` to
-    ``Doyle Ltd`` or ``Davis and Sons India`` to ``Davis and Sons`` because it
-    looked across the whole query.  Entity names need a stricter boundary than
-    generic query words: punctuation and ``&``/``and`` normalize, but an added
-    legal suffix, DBA, subsidiary, or other material name token must be backed
-    by an approved alias mapping instead of semantic retrieval.
-    """
+def _load_vendor_names(vectorstore) -> set[str] | None:
+    """Load unique vendor names from Chroma metadata once per request."""
     try:
         stored = vectorstore.get(include=["metadatas"])
         metadatas = stored.get("metadatas", [])
     except Exception:
         return None
-
-    vendor_names = {
+    return {
         metadata.get("vendor_name")
         for metadata in metadatas
         if isinstance(metadata, dict) and metadata.get("vendor_name")
     }
+
+
+def _match_vendor_from_inventory(vendor_names: set[str], query: str) -> str | None:
+    """Return an exact normalized legal vendor name from an explicit name span."""
+    if not vendor_names:
+        return None
     vendor_profiles = {
         vendor_name: _vendor_name_profile(vendor_name)
         for vendor_name in vendor_names
@@ -362,9 +413,39 @@ def _matched_vendor_name(vectorstore, query: str) -> str | None:
     return next(iter(matches)) if len(matches) == 1 else None
 
 
-def _build_retrieval_plan(vectorstore, query: str) -> tuple[str, dict]:
+def _unmatched_reference_from_inventory(
+    vendor_names: set[str], query: str, matched_vendor: str | None
+) -> str | None:
+    if not vendor_names or matched_vendor:
+        return None
+    ignored = {"GDPR", "SQL", "INR", "USD", "GBP", "EUR"}
+    for candidate in _vendor_name_candidates(query):
+        if _vendor_name_profile(candidate)[0] and candidate.upper() not in ignored:
+            return candidate
+    return None
+
+
+def _matched_vendor_name(vectorstore, query: str) -> str | None:
+    """Return an exact normalized legal vendor name from an explicit name span.
+
+    The previous token-subset matcher could bind ``Doyle Limited`` to
+    ``Doyle Ltd`` or ``Davis and Sons India`` to ``Davis and Sons`` because it
+    looked across the whole query.  Entity names need a stricter boundary than
+    generic query words: punctuation and ``&``/``and`` normalize, but an added
+    legal suffix, DBA, subsidiary, or other material name token must be backed
+    by an approved alias mapping instead of semantic retrieval.
+    """
+    vendor_names = _load_vendor_names(vectorstore)
+    if vendor_names is None:
+        return None
+    return _match_vendor_from_inventory(vendor_names, query)
+
+
+def _build_retrieval_plan(
+    vectorstore, query: str, *, matched_vendor: str | None = None
+) -> tuple[str, dict]:
     """Build the same vendor-bound retrieval request used by the legal agent."""
-    vendor_name = _matched_vendor_name(vectorstore, query)
+    vendor_name = matched_vendor if matched_vendor is not None else _matched_vendor_name(vectorstore, query)
     if not vendor_name:
         return query, {"k": 6}
 
@@ -374,12 +455,18 @@ def _build_retrieval_plan(vectorstore, query: str) -> tuple[str, dict]:
     return retrieval_query, {"k": 6, "filter": {"vendor_name": vendor_name}}
 
 
-def _add_vendor_cap_evidence(vectorstore, query: str, scored_results: list[tuple]) -> list[tuple]:
+def _add_vendor_cap_evidence(
+    vectorstore,
+    query: str,
+    scored_results: list[tuple],
+    *,
+    matched_vendor: str | None = None,
+) -> list[tuple]:
     """Ensure a named vendor's cited cap clause is available for cap decisions."""
     if not _is_monthly_cap_question(query) or _extract_contract_cap_terms(scored_results):
         return scored_results
 
-    vendor_name = _matched_vendor_name(vectorstore, query)
+    vendor_name = matched_vendor if matched_vendor is not None else _matched_vendor_name(vectorstore, query)
     if not vendor_name:
         return scored_results
     try:
@@ -409,21 +496,11 @@ def _unmatched_vendor_reference(vectorstore, query: str) -> str | None:
     """
     # Do not claim entity validation when the metadata inventory itself is
     # unavailable. The regular retrieval-confidence path handles that case.
-    try:
-        stored = vectorstore.get(include=["metadatas"])
-        if not stored.get("metadatas", []):
-            return None
-    except Exception:
+    vendor_names = _load_vendor_names(vectorstore)
+    if not vendor_names:
         return None
-
-    if _matched_vendor_name(vectorstore, query):
-        return None
-
-    ignored = {"GDPR", "SQL", "INR"}
-    for candidate in _vendor_name_candidates(query):
-        if _vendor_name_profile(candidate)[0] and candidate.upper() not in ignored:
-            return candidate
-    return None
+    matched_vendor = _match_vendor_from_inventory(vendor_names, query)
+    return _unmatched_reference_from_inventory(vendor_names, query, matched_vendor)
 
 
 _NAME_SPAN_PATTERN = re.compile(
@@ -479,9 +556,10 @@ def _format_contract_cap_analysis(contract_cap_terms: list[dict]) -> str:
     lines = ["FINDINGS:"]
     for term in contract_cap_terms:
         amount = term.get("monthly_cap_amount") or term.get("monthly_cap_inr", 0)
+        currency = term.get("currency", "INR")
         lines.append(
             "- The cited contract sets a maximum monthly billing cap of "
-            f"INR {amount:,} for {term['vendor_name']} "
+            f"{currency} {amount:,} for {term['vendor_name']} "
             f"(source: {term['source_file']}, page {term['page_number']}; "
             f"term: {term['effective_date']} to {term['expiry_date']})."
         )
@@ -493,7 +571,13 @@ def _format_contract_cap_analysis(contract_cap_terms: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _deterministic_contract_analysis(vectorstore, query: str, scored_results: list[tuple]) -> str | None:
+def _deterministic_contract_analysis(
+    vectorstore,
+    query: str,
+    scored_results: list[tuple],
+    *,
+    matched_vendor: str | None = None,
+) -> str | None:
     """Answer standard GDPR and late-fee checks from cited contract text.
 
     These are literal contract-fact checks, so a model adds availability risk
@@ -503,13 +587,13 @@ def _deterministic_contract_analysis(vectorstore, query: str, scored_results: li
     if not (_is_gdpr_question(query) or _is_penalty_question(query)):
         return None
 
-    vendor_name = _matched_vendor_name(vectorstore, query)
+    vendor_name = matched_vendor if matched_vendor is not None else _matched_vendor_name(vectorstore, query)
     if not vendor_name:
         return None
     corpus = _vendor_contract_text(vectorstore, vendor_name)
     if not corpus:
         corpus = "\n".join(document.page_content for document, _ in scored_results)
-    normalized = corpus.lower()
+    normalized = re.sub(r"\s+", " ", corpus).lower()
 
     if _is_gdpr_question(query):
         has_gdpr = bool(re.search(
@@ -517,6 +601,11 @@ def _deterministic_contract_analysis(vectorstore, query: str, scored_results: li
             r"data\s+protection",
             normalized,
         ))
+        # Guard against explicit negative statements ("no data processing agreement")
+        if has_gdpr and not re.search(
+            r"\bgdpr\b|general\s+data\s+protection\s+regulation", normalized
+        ) and re.search(r"\bno\s+(?:personal\s+)?data\s+(?:protection|processing)\s+agreement", normalized):
+            has_gdpr = False
         finding = (
             "The cited contract contains GDPR/data-protection language."
             if has_gdpr
@@ -531,10 +620,13 @@ def _deterministic_contract_analysis(vectorstore, query: str, scored_results: li
 
     penalty_match = re.search(
         r"late\s+payment\s+(?:fee|penalty)\s+of\s+(\d+(?:\.\d+)?%)|"
-        r"late[-\s]?fee\s+(?:of\s+)?(\d+(?:\.\d+)?%)",
+        r"late[-\s]?fee\s+(?:of\s+)?(\d+(?:\.\d+)?%)|"
+        r"late\s+(?:payments?|charges?)\b[^.\n]{0,100}?\(?(\d+(?:\.\d+)?)\s*%\)?",
         normalized,
     )
     percentage = next((group for group in penalty_match.groups() if group), None) if penalty_match else None
+    if percentage and not percentage.endswith("%"):
+        percentage = f"{percentage}%"
     if percentage:
         rate = float(percentage.rstrip("%"))
         assessment = "unusually high" if rate > 10 else "within the prototype's normal range"
@@ -552,15 +644,27 @@ def _deterministic_contract_analysis(vectorstore, query: str, scored_results: li
 
 
 def _vendor_contract_text(vectorstore, vendor_name: str) -> str:
-    """Read all already-indexed chunks for one exact vendor, without semantic inference."""
+    """Read already-indexed child and parent chunks for one exact vendor."""
     try:
         stored = vectorstore.get(
             where={"vendor_name": vendor_name},
-            include=["documents"],
+            include=["documents", "metadatas"],
         )
     except Exception:
         return ""
-    return "\n".join(document for document in stored.get("documents", []) if document)
+    texts: list[str] = []
+    seen: set[str] = set()
+    for document in stored.get("documents", []):
+        if document and document not in seen:
+            texts.append(document)
+            seen.add(document)
+    for metadata in stored.get("metadatas", []) or []:
+        if isinstance(metadata, dict):
+            parent_text = metadata.get("parent_text")
+            if isinstance(parent_text, str) and parent_text and parent_text not in seen:
+                texts.append(parent_text)
+                seen.add(parent_text)
+    return "\n".join(texts)
 
 
 def _is_gdpr_question(query: str) -> bool:
@@ -588,7 +692,8 @@ def _extract_contract_cap_terms(scored_results: list[tuple]) -> list[dict]:
             amount = _extract_cap_amount(match)
             if amount is None:
                 continue
-            key = (vendor_name, amount, metadata.get("filename"), metadata.get("page_number"))
+            currency = _extract_cap_currency(match, metadata)
+            key = (vendor_name, amount, currency, metadata.get("filename"), metadata.get("page_number"))
             if key in seen:
                 continue
             seen.add(key)
@@ -596,6 +701,7 @@ def _extract_contract_cap_terms(scored_results: list[tuple]) -> list[dict]:
                 "vendor_name": vendor_name,
                 "monthly_cap_inr": amount,   # kept for backward compat
                 "monthly_cap_amount": amount,
+                "currency": currency,
                 "source_file": metadata.get("filename", "Unknown"),
                 "page_number": metadata.get("page_number", "?"),
                 "effective_date": metadata.get("effective_date"),

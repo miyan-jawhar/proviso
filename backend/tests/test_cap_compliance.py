@@ -6,11 +6,11 @@ import sys
 import unittest
 from pathlib import Path
 
-
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY_ROOT))
 
 from app.core.cap_compliance import calculate_monthly_cap_records, cap_record_key  # noqa: E402
+
 from evaluation.evaluate_cap_detection import evaluate_cap_detection  # noqa: E402
 
 

@@ -7,19 +7,19 @@ Entry: supervisor → conditional edges → legal/finance agents → back to sup
 
 import os
 from typing import Any
-from langgraph.graph import StateGraph, END
 
-from langchain_openai import ChatOpenAI
+import chromadb
+from langchain_chroma import Chroma
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_chroma import Chroma
-import chromadb
+from langchain_openai import ChatOpenAI
+from langgraph.graph import END, StateGraph
 
+from app.agents.finance_agent import create_finance_node
+from app.agents.legal_agent import create_legal_node
+from app.agents.risk_synthesizer import create_risk_synthesizer_node
 from app.agents.state import AgentState
 from app.agents.supervisor import create_supervisor_node
-from app.agents.legal_agent import create_legal_node
-from app.agents.finance_agent import create_finance_node
-from app.agents.risk_synthesizer import create_risk_synthesizer_node
 from app.config import get_settings
 
 
@@ -211,13 +211,15 @@ def invoke_graph(graph, user_query: str) -> dict:
         "error_log": [],
         "review_escalations": [],
         "iteration_count": 0,
+        "risk_scorecard": {},
     }
 
     # Run the graph
     result = graph.invoke(initial_state)
 
-    # Extract risk_scorecard from final context_data
+    # Extract risk_scorecard from top-level state or final context_data
     final_context = result.get("context_data", {})
+    scorecard = result.get("risk_scorecard") or final_context.get("risk_scorecard")
     return {
         "final_report": result.get("final_report", ""),
         "cited_sources": result.get("cited_sources", []),
@@ -226,5 +228,5 @@ def invoke_graph(graph, user_query: str) -> dict:
         "review_escalations": result.get("review_escalations", []),
         "messages": result.get("messages", []),
         "iterations": result.get("iteration_count", 0),
-        "risk_scorecard": final_context.get("risk_scorecard"),
+        "risk_scorecard": scorecard,
     }

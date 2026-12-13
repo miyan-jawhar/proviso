@@ -1,17 +1,18 @@
 """Unit tests for the Risk Synthesizer agent."""
 from __future__ import annotations
 
-import sys
 import os
+import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import unittest
+
 from app.agents.risk_synthesizer import (
-    create_risk_synthesizer_node,
     _detect_gdpr_risk,
     _detect_penalty_risk,
     _extract_agent_findings,
+    create_risk_synthesizer_node,
 )
 
 

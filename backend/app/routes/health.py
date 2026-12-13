@@ -6,7 +6,9 @@ Health check + dashboard data endpoints.
 
 import json
 from pathlib import Path
+
 from fastapi import APIRouter
+
 from app.config import DATA_DIR, get_settings
 
 router = APIRouter(tags=["System"])

@@ -6,11 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from fastapi.testclient import TestClient
-
 from app.config import get_settings
 from app.core import database
 from app.main import app
+from fastapi.testclient import TestClient
 
 
 class DurablePersistenceTests(unittest.TestCase):

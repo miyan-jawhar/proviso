@@ -11,13 +11,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from slowapi.errors import RateLimitExceeded
 from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
 from app.config import get_settings
 from app.core.persistence import ensure_persistence_schema
 from app.core.rate_limit import limiter
-from app.routes import auth, query, feedback, health
+from app.routes import auth, feedback, health, query
 
 # ── Logging ────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -33,6 +33,11 @@ logger = logging.getLogger("proviso")
 async def lifespan(app: FastAPI):
     """Startup and shutdown events."""
     settings = get_settings()
+    if settings.jwt_secret_key.startswith("change-this"):
+        logger.warning(
+            "JWT_SECRET_KEY is using the development default. "
+            "Set a random secret in .env before any non-local deployment."
+        )
     await ensure_persistence_schema(settings)
     db_display = settings.database_url_sync[:50].encode(
         "ascii", "backslashreplace"
@@ -67,7 +72,7 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 # ── CORS ───────────────────────────────────────────────────────────
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Restrict in production
+    allow_origins=get_settings().cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

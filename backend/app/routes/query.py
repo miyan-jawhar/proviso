@@ -4,15 +4,17 @@ Query Route
 Main agent endpoint — accepts natural language, invokes LangGraph, returns structured response.
 """
 
-import time
 import logging
+import time
+
 from fastapi import APIRouter, Depends, HTTPException, Request
-from app.schemas import QueryRequest, QueryResponse, ReviewEscalation, SourceCitation
-from app.core.auth import get_current_user
-from app.core.security import validate_user_query
-from app.core.rate_limit import limiter
-from app.config import get_settings
+
 from app.agents.graph import build_graph, invoke_graph
+from app.config import get_settings
+from app.core.auth import get_current_user
+from app.core.rate_limit import limiter
+from app.core.security import validate_user_query
+from app.schemas import QueryRequest, QueryResponse, ReviewEscalation, SourceCitation
 
 router = APIRouter(tags=["Query"])
 logger = logging.getLogger("proviso.query")
@@ -31,7 +33,7 @@ def _get_graph():
 
 
 @router.post("/query", response_model=QueryResponse)
-@limiter.limit("30/minute")
+@limiter.limit(lambda: f"{get_settings().rate_limit_per_minute}/minute")
 async def query_agents(
     request: Request,
     query_request: QueryRequest,

@@ -5,6 +5,7 @@ SQL injection prevention, input sanitization, query validation.
 """
 
 import re
+
 from fastapi import HTTPException, status
 from sqlglot import exp, parse
 from sqlglot.errors import ParseError
