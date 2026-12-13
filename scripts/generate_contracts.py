@@ -9,9 +9,12 @@ Generates 50 realistic vendor contracts as PDF files.
 - 5 contracts with LOW monthly caps (overpayment detection)
 """
 
-import os, random, json
+import json
+import os
+import random
 from datetime import datetime, timedelta
 from pathlib import Path
+
 from faker import Faker
 from fpdf import FPDF
 
@@ -286,7 +289,7 @@ def main():
         counts[r["contract_type"]] = counts.get(r["contract_type"], 0) + 1
     print(f"\n{'='*60}")
     print(f"  Generated {len(metadata)} contracts in data/contracts/")
-    print(f"  Metadata saved to data/contracts_metadata.json")
+    print("  Metadata saved to data/contracts_metadata.json")
     print(f"  Breakdown: {counts}")
     print(f"{'='*60}")
 

@@ -7,17 +7,32 @@ Also creates a read-only user for the Finance Agent (security best practice).
 Supports both PostgreSQL and SQLite fallback.
 """
 
-import csv, os, sys
+import csv
+import json
+import os
+import sys
 from datetime import date
 from pathlib import Path
+
 from sqlalchemy import (
-    create_engine, MetaData, Table, Column, Integer, String, Float,
-    Date, ForeignKey, text, inspect
+    Column,
+    Date,
+    Float,
+    ForeignKey,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    create_engine,
+    inspect,
+    text,
 )
 
 DATA_DIR = Path(__file__).parent.parent / "data"
 VENDORS_CSV = DATA_DIR / "seed" / "vendors.csv"
 INVOICES_CSV = DATA_DIR / "seed" / "invoices.csv"
+REAL_METADATA_FILE = DATA_DIR / "real_contracts_metadata.json"
+REAL_DB_URL = f"sqlite:///{DATA_DIR / 'real_contracts_ledger.db'}"
 
 # Default to SQLite for local dev; override with env var for Docker/PostgreSQL
 DB_URL = os.getenv(
@@ -79,8 +94,9 @@ def create_readonly_user(engine):
                 "SELECT 1 FROM pg_roles WHERE rolname = 'readonly_agent'"
             ))
             if not result.fetchone():
+                ro_password = os.getenv("POSTGRES_READONLY_PASSWORD", "readonly_changeme").replace("'", "''")
                 conn.execute(text(
-                    "CREATE ROLE readonly_agent WITH LOGIN PASSWORD 'readonly123'"
+                    f"CREATE ROLE readonly_agent WITH LOGIN PASSWORD '{ro_password}'"
                 ))
                 print("  [+] Created role: readonly_agent")
             conn.execute(text(
@@ -158,7 +174,101 @@ def seed_data(engine):
         print("  [SKIP] Admin user already exists")
 
 
+def _build_real_contract_rows(records: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Build deterministic vendor and contract-valid invoice rows for SEC filings."""
+    vendors: list[dict] = []
+    # Fixed invoice schedule mapped by vendor_id (covers breach, compliant, and out-of-term control rows)
+    invoice_schedule: dict[int, list[tuple[str, float, str]]] = {
+        101: [
+            ("2022-08-15", 600000.0, "PAID"),      # Pre-effective control row (excluded by term filter)
+            ("2024-01-15", 350000.0, "PAID"),
+            ("2024-02-15", 390000.0, "PAID"),
+            ("2024-03-15", 510000.0, "PAID"),      # Breach #1 (+22.4% over $416,667 cap)
+            ("2024-04-15", 540000.0, "OVERDUE"),   # Breach #2 (+29.6% over $416,667 cap -> CRITICAL)
+        ],
+        102: [
+            ("2022-06-15", 8500.0, "PAID"),
+            ("2022-07-15", 9800.0, "PAID"),
+            ("2022-08-15", 11200.0, "OVERDUE"),    # Breach (+12.0% over $10,000 cap)
+        ],
+        103: [
+            ("2023-01-15", 12000.0, "PAID"),
+            ("2023-02-15", 12500.0, "PAID"),
+        ],
+        104: [
+            ("2025-05-15", 450.0, "PAID"),
+            ("2025-06-15", 500.0, "PAID"),
+        ],
+        105: [
+            ("2021-03-15", 14000.0, "PAID"),
+            ("2021-06-15", 19500.0, "OVERDUE"),    # Breach (+30.0% over $15,000 cap)
+        ],
+        106: [
+            ("2025-01-15", 25000.0, "PAID"),
+            ("2025-02-15", 27500.0, "PAID"),
+        ],
+        107: [
+            ("2023-11-15", 2777.0, "PAID"),
+            ("2024-11-15", 6500.0, "OVERDUE"),
+        ],
+        108: [
+            ("2024-01-15", 48000.0, "PAID"),
+            ("2024-02-15", 49200.0, "PAID"),
+        ],
+    }
+    invoices: list[dict] = []
+    next_invoice_id = 90001
+    for item in records:
+        vid = int(item["vendor_id"])
+        cap = item.get("monthly_cap")
+        risk = "High" if vid in (101, 102, 105) else ("Medium" if cap is None or vid == 107 else "Low")
+        vendors.append({
+            "vendor_id": vid,
+            "vendor_name": item["vendor_name"],
+            "country": "United States",
+            "risk_tier": risk,
+        })
+        for inv_date, amt, status in invoice_schedule.get(vid, []):
+            invoices.append({
+                "invoice_id": next_invoice_id,
+                "vendor_id": vid,
+                "invoice_date": date.fromisoformat(inv_date),
+                "amount_due": float(amt),
+                "payment_status": status,
+            })
+            next_invoice_id += 1
+    return vendors, invoices
+
+
+def seed_real_contracts_db(reset: bool = False) -> None:
+    """Create and seed data/real_contracts_ledger.db for held-out SEC evaluation."""
+    if not REAL_METADATA_FILE.exists():
+        print(f"ERROR: Metadata file not found: {REAL_METADATA_FILE}")
+        sys.exit(1)
+
+    records = json.loads(REAL_METADATA_FILE.read_text(encoding="utf-8"))
+    vendors, invoices = _build_real_contract_rows(records)
+    engine = create_engine(REAL_DB_URL, echo=False)
+    existing = inspect(engine).get_table_names()
+    if "vendors" in existing:
+        if not reset:
+            print("  [SKIP] real_contracts_ledger.db already exists (pass --reset to rebuild)")
+            return
+        metadata.drop_all(engine)
+
+    metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(vendors_table.insert(), vendors)
+        conn.execute(invoices_table.insert(), invoices)
+
+    print(f"  [+] Seeded real_contracts_ledger.db ({len(vendors)} SEC vendors, {len(invoices)} invoices)")
+
+
 def main():
+    if "--real-contracts" in sys.argv:
+        seed_real_contracts_db(reset="--reset" in sys.argv)
+        return
+
     # Verify CSV files exist
     if not VENDORS_CSV.exists() or not INVOICES_CSV.exists():
         print("ERROR: CSV files not found. Run generate_contracts.py and generate_invoices.py first.")

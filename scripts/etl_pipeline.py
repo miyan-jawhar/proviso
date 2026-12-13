@@ -11,9 +11,13 @@ Usage:
     python scripts/etl_pipeline.py --serve  # Register as scheduled flow
 """
 
-import os, sys, hashlib, json, tempfile
-from pathlib import Path
+import hashlib
+import json
+import os
+import sys
+import tempfile
 from datetime import timedelta
+from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).parent.parent
 # Prefect's ephemeral server needs its own SQLite database. A OneDrive-backed
@@ -34,32 +38,27 @@ os.environ["PREFECT_SERVER_ANALYTICS_ENABLED"] = "false"
 # local runs remain reproducible and do not depend on a writable user profile.
 os.environ["HF_HOME"] = str(PROJECT_ROOT / ".cache" / "huggingface")
 
-# Prefect
-from prefect import flow, task, get_run_logger
-from prefect.cache_policies import NO_CACHE
-
-# PDF extraction
-import fitz  # PyMuPDF
-
-# Text splitting
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-
-# Embeddings
-from langchain_huggingface import HuggingFaceEmbeddings
-
-# Vector store
-import chromadb
+# Prefect, Chroma, PDF, and HuggingFace imports require PREFECT_HOME / HF_HOME above.
+import chromadb  # noqa: E402
+import fitz  # noqa: E402
+from langchain_huggingface import HuggingFaceEmbeddings  # noqa: E402
+from langchain_text_splitters import RecursiveCharacterTextSplitter  # noqa: E402
+from prefect import flow, get_run_logger, task  # noqa: E402
+from prefect.cache_policies import NO_CACHE  # noqa: E402
 
 # ── Configuration ──────────────────────────────────────────────────
 DATA_DIR = PROJECT_ROOT / "data"
 CONTRACTS_DIR = DATA_DIR / "contracts"
 METADATA_FILE = DATA_DIR / "contracts_metadata.json"
+REAL_CONTRACTS_DIR = DATA_DIR / "real_contracts"
+REAL_METADATA_FILE = DATA_DIR / "real_contracts_metadata.json"
 PROCESSED_LOG = DATA_DIR / ".processed_contracts.json"
 INDEX_VERSION = "cosine-v1"
 
 CHROMA_HOST = os.getenv("CHROMA_HOST", "localhost")
 CHROMA_PORT = int(os.getenv("CHROMA_PORT", "8100"))
 CHROMA_COLLECTION = os.getenv("CHROMA_COLLECTION", "vendor_contracts")
+REAL_CHROMA_COLLECTION = os.getenv("REAL_CHROMA_COLLECTION", "real_contracts_validation")
 
 # Use local ChromaDB if server not available
 USE_LOCAL_CHROMA = os.getenv("USE_LOCAL_CHROMA", "true").lower() == "true"
@@ -187,13 +186,13 @@ def chunk_and_embed(extraction: dict, embeddings_model) -> dict:
     parent_splitter = RecursiveCharacterTextSplitter(
         chunk_size=PARENT_CHUNK_SIZE,
         chunk_overlap=PARENT_CHUNK_OVERLAP,
-        separators=["\n\n", "\n", ".", " "],
+        separators=["\n\n", "\n", ". ", " "],
     )
-    # Child splitter (precise retrieval chunks)
+    # Child splitter (precise retrieval chunks; avoid splitting inside decimals like 1.5%)
     child_splitter = RecursiveCharacterTextSplitter(
         chunk_size=CHILD_CHUNK_SIZE,
         chunk_overlap=CHILD_CHUNK_OVERLAP,
-        separators=["\n\n", "\n", ".", " "],
+        separators=["\n\n", "\n", ". ", " "],
     )
 
     all_chunks = []
@@ -349,14 +348,116 @@ def contract_etl_pipeline():
     # Summary
     total_vectors = collection.count()
     logger.info("=" * 60)
-    logger.info(f"  Pipeline Complete!")
+    logger.info("  Pipeline Complete!")
     logger.info(f"  Processed: {processed_count} contracts")
     logger.info(f"  Total vectors in collection: {total_vectors}")
     logger.info("=" * 60)
 
 
+def ingest_real_contracts():
+    """Index held-out SEC EDGAR contracts (.txt) into a separate Chroma collection."""
+    if not REAL_METADATA_FILE.exists() or not REAL_CONTRACTS_DIR.exists():
+        print("Real-contract directory or metadata missing; skipping.")
+        return
+
+    with REAL_METADATA_FILE.open(encoding="utf-8") as handle:
+        records = json.load(handle)
+
+    embeddings_model = HuggingFaceEmbeddings(
+        model_name=EMBEDDING_MODEL,
+        cache_folder=str(PROJECT_ROOT / ".cache" / "huggingface"),
+        model_kwargs={"device": "cpu"},
+        encode_kwargs={"normalize_embeddings": True},
+    )
+    if USE_LOCAL_CHROMA:
+        chroma_client = chromadb.PersistentClient(path=LOCAL_CHROMA_DIR)
+    else:
+        chroma_client = chromadb.HttpClient(host=CHROMA_HOST, port=CHROMA_PORT)
+
+    collection = chroma_client.get_or_create_collection(
+        name=REAL_CHROMA_COLLECTION,
+        metadata={
+            "description": "Held-out public SEC EDGAR contract filings",
+            "hnsw:space": "cosine",
+        },
+    )
+    # Rebuild cleanly to prevent stale splits on re-ingestion
+    if collection.count() > 0:
+        chroma_client.delete_collection(REAL_CHROMA_COLLECTION)
+        collection = chroma_client.get_or_create_collection(
+            name=REAL_CHROMA_COLLECTION,
+            metadata={
+                "description": "Held-out public SEC EDGAR contract filings",
+                "hnsw:space": "cosine",
+            },
+        )
+
+    parent_splitter = RecursiveCharacterTextSplitter(
+        chunk_size=PARENT_CHUNK_SIZE,
+        chunk_overlap=PARENT_CHUNK_OVERLAP,
+        separators=["\n\n", "\n", ". ", " "],
+    )
+    child_splitter = RecursiveCharacterTextSplitter(
+        chunk_size=CHILD_CHUNK_SIZE,
+        chunk_overlap=CHILD_CHUNK_OVERLAP,
+        separators=["\n\n", "\n", ". ", " "],
+    )
+
+    total_added = 0
+    for item in records:
+        txt_path = REAL_CONTRACTS_DIR / item["filename"]
+        if not txt_path.exists():
+            continue
+        full_text = txt_path.read_text(encoding="utf-8", errors="replace")
+        # Split into ~3,000-char virtual pages on paragraph/sentence boundaries
+        page_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=3000,
+            chunk_overlap=250,
+            separators=["\n\n", "\n", ". ", " "],
+        )
+        pages = [p for p in page_splitter.split_text(full_text) if p.strip()]
+        chunks, metadatas, ids = [], [], []
+        for page_num, page_text in enumerate(pages, 1):
+            for pi, parent_chunk in enumerate(parent_splitter.split_text(page_text)):
+                for ci, child_chunk in enumerate(child_splitter.split_text(parent_chunk)):
+                    chunks.append(child_chunk)
+                    ids.append(f"{item['filename']}_p{page_num}_par{pi}_ch{ci}")
+                    metadatas.append({
+                        "filename": item["filename"],
+                        "vendor_name": item["vendor_name"],
+                        "vendor_id": str(item.get("vendor_id", 0)),
+                        "page_number": page_num,
+                        "chunk_type": "child",
+                        "parent_text": parent_chunk[:1500],
+                        "contract_type": item.get("corpus", "sec_edgar"),
+                        "contract_number": item.get("contract_number", "Unknown"),
+                        "effective_date": item.get("effective_date") or "",
+                        "expiry_date": item.get("expiry_date") or "",
+                        "currency": item.get("currency", "USD"),
+                        "monthly_cap_inr": int(item.get("monthly_cap") or 0),
+                    })
+        if chunks:
+            embeddings = embeddings_model.embed_documents(chunks)
+            for i in range(0, len(chunks), 100):
+                end = min(i + 100, len(chunks))
+                collection.upsert(
+                    documents=chunks[i:end],
+                    embeddings=embeddings[i:end],
+                    metadatas=metadatas[i:end],
+                    ids=ids[i:end],
+                )
+            total_added += len(chunks)
+            print(f"  [+] Indexed {len(chunks)} chunks for {item['vendor_name']} ({item['filename']})")
+    print(f"Real-contract collection '{REAL_CHROMA_COLLECTION}' total vectors: {collection.count()} (+{total_added} upserted)")
+
+
 if __name__ == "__main__":
-    if "--serve" in sys.argv:
+    if "--real-contracts" in sys.argv:
+        ingest_real_contracts()
+    elif "--all" in sys.argv:
+        contract_etl_pipeline()
+        ingest_real_contracts()
+    elif "--serve" in sys.argv:
         # Register as a scheduled deployment
         contract_etl_pipeline.serve(
             name="daily-contract-etl",

@@ -17,7 +17,6 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-
 RANDOM_SEED = 42
 TARGET_BASE_INVOICES = 10_000
 MAX_CONTRACT_MONTHS = 24
