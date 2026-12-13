@@ -4,14 +4,15 @@
 Compliance metrics, vendor risk heatmap, GDPR gap analysis.
 """
 
-import os
 import json
+import os
 from pathlib import Path
-import streamlit as st
+
+import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-import pandas as pd
 import requests
+import streamlit as st
 
 st.set_page_config(page_title="Risk Dashboard — Proviso", page_icon="📊", layout="wide")
 
@@ -80,12 +81,11 @@ if df.empty:
 
 # ── KPI Row ────────────────────────────────────────────────────────
 total = len(df)
-gdpr_missing = len(df[df.get("include_gdpr", df.get("has_gdpr", True)) == False]) if "include_gdpr" in df.columns or "has_gdpr" in df.columns else 0
 
 # Handle both column names
 gdpr_col = "include_gdpr" if "include_gdpr" in df.columns else "has_gdpr"
 if gdpr_col in df.columns:
-    gdpr_missing = len(df[df[gdpr_col] == False])
+    gdpr_missing = len(df[~df[gdpr_col].astype(bool)])
     gdpr_ok = total - gdpr_missing
 else:
     gdpr_ok = total
@@ -190,7 +190,7 @@ st.markdown("### 🚨 Compliance Alerts")
 alerts = []
 for _, row in df.iterrows():
     issues = []
-    if gdpr_col in df.columns and row.get(gdpr_col) == False:
+    if gdpr_col in df.columns and row.get(gdpr_col) is False:
         issues.append("❌ Missing GDPR Clause")
     if fee_col and row.get(fee_col, 0) > 10:
         issues.append(f"⚠️ High Penalty: {row[fee_col]}%")

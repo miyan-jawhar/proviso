@@ -8,7 +8,7 @@ on:
 
 jobs:
   lint-and-test:
-    name: Lint & Unit Tests
+    name: Lint & Test Suite
     runs-on: ubuntu-latest
 
     steps:
@@ -29,15 +29,15 @@ jobs:
           pip install ruff
 
       - name: Lint with ruff
-        run: |
-          ruff check backend/ --ignore E501,F401,W291,W293 || true
+        run: ruff check backend/ evaluation/ scripts/ frontend/
 
-      - name: Prepare test fixtures and database
+      - name: Prepare synthetic and held-out SEC fixtures
         run: |
           python scripts/generate_invoices.py
           python scripts/seed_database.py --reset
+          python scripts/seed_database.py --real-contracts --reset
 
-      - name: Run unit tests
+      - name: Run backend unit and pipeline tests
         env:
           LLM_PROVIDER: gemini
           GEMINI_API_KEY: test-key-not-used-in-unit-tests
@@ -45,5 +45,13 @@ jobs:
           USE_LOCAL_CHROMA: "true"
         run: |
           cd backend
-          python -m pytest tests/ -v --tb=short -x 2>/dev/null \
-            || python -m unittest discover -s tests -v
+          python -m unittest discover -s tests -v
+
+      - name: Run deterministic policy & SEC EDGAR evaluations
+        run: |
+          python evaluation/evaluate_cap_detection.py --dry-run
+          python evaluation/evaluate_all_contracts_cap.py --dry-run
+          python evaluation/evaluate_vendor_identity_variants.py --dry-run
+          python evaluation/evaluate_real_contracts.py --dry-run
+          python evaluation/evaluate_real_contracts.py
+          python evaluation/run_evaluation.py --dry-run

@@ -133,7 +133,7 @@ with col2:
 with col3:
     st.markdown("""
     <div class="kpi-card">
-        <div class="kpi-value">2</div>
+        <div class="kpi-value">3</div>
         <div class="kpi-label">AI Agents</div>
     </div>
     """, unsafe_allow_html=True)
@@ -141,8 +141,8 @@ with col3:
 with col4:
     st.markdown("""
     <div class="kpi-card">
-        <div class="kpi-value">24/7</div>
-        <div class="kpi-label">Monitoring</div>
+        <div class="kpi-value">AST</div>
+        <div class="kpi-label">Read-Only SQL Gate</div>
     </div>
     """, unsafe_allow_html=True)
 
@@ -152,20 +152,21 @@ st.markdown("---")
 st.markdown("### 🧭 Navigation")
 c1, c2 = st.columns(2)
 with c1:
-    st.info("💬 **Chat** — Query the AI agents in natural language")
+    st.info("✅ **Proof View** — Deterministic cap vs. average-invoice proof + live audit hub")
+    st.info("💬 **Chat** — Query the multi-agent pipeline in natural language")
     st.info("📊 **Risk Dashboard** — Compliance heatmap & risk overview")
 with c2:
     st.info("💰 **Cost Analytics** — Payment anomalies & overspend detection")
-    st.info("🔍 **XAI Explorer** — Full explainability: sources, SQL, agent traces")
+    st.info("🔍 **XAI Explorer** — Source citations, SQL queries, and agent traces")
 
 st.markdown("---")
 st.markdown("### 🏗️ Architecture")
 st.markdown("""
 ```
 User Query → FastAPI Gateway (JWT Auth) → LangGraph Supervisor
-    ├── Legal Agent (RAG) → ChromaDB (50 Vendor Contracts)
-    └── Finance Agent (SQL) → PostgreSQL (10K+ Invoices)
-        → Synthesized Report with Citations + SQL Queries (XAI)
+    ├── Legal Agent (RAG)       → ChromaDB (Vendor Contracts)
+    ├── Finance Agent (SQL)     → SQLite / PostgreSQL (10K+ Invoices)
+    └── Risk Synthesizer        → Deterministic Scorecard + Citations + SQL
 ```
 """)
 
@@ -190,7 +191,9 @@ with st.sidebar:
             submit = st.form_submit_button("Login", use_container_width=True)
 
             if submit:
-                import requests, os
+                import os
+
+                import requests
                 api_url = os.getenv("BACKEND_API_URL", "http://localhost:8000")
                 try:
                     resp = requests.post(
@@ -206,13 +209,7 @@ with st.sidebar:
                     else:
                         st.error("Invalid credentials")
                 except requests.exceptions.ConnectionError:
-                    # Fallback: allow login without backend for demo
-                    if username == "admin" and password == "admin123":
-                        st.session_state.auth_token = "demo-token"
-                        st.session_state.username = username
-                        st.rerun()
-                    else:
-                        st.error("Backend unavailable & credentials invalid")
+                    st.error("Backend API unavailable. Start FastAPI (`uvicorn app.main:app`) before signing in.")
 
     st.markdown("---")
     st.caption("Proviso v1.0 · Terms. Spend. Proof.")

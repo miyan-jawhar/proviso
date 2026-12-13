@@ -18,7 +18,8 @@ FastAPI
     ├── local Chroma: contract chunks + page/vendor metadata
     └── LangGraph
           ├── Legal: retrieve / cite / evidence-gate
-          └── Finance: allow-listed read-only SQL
+          ├── Finance: allow-listed read-only SQL
+          └── Risk Synthesizer: deterministic cross-domain scorecard
 ```
 
 The optional Docker profile swaps the ledger for PostgreSQL and can use a
@@ -27,15 +28,17 @@ not required for the local demonstration.
 
 ## Evidence-gated cap decision
 
-For a contract-cap question, the route is deliberately bounded:
+For a contract-cap question, execution follows a sequential evidence-dependency pipeline:
 
 1. The supervisor sends the question to Legal.
 2. Legal requires an unambiguous vendor identity, retrieves only that vendor's
-   indexed contract evidence, and cites the monthly cap and contract term.
+   indexed contract evidence, and cites the monthly cap, currency, and contract term.
 3. Finance builds a read-only, dialect-aware monthly aggregation from that
-   cited cap—not from an invoice average.
-4. The final report exposes source citations, executed SQL, agent trace, and
-   the monthly breach/excess values.
+   cited cap—not from an invoice average—and computes `cap_breach_result`.
+4. Risk Synthesizer compiles legal and financial evidence into a structured
+   `risk_scorecard` (`overall_severity`, `risk_dimensions`, `recommended_actions`).
+5. The final report exposes the scorecard, source citations, executed SQL, agent trace, and
+   monthly breach/excess values.
 
 The system declines to decide when the vendor is ambiguous or absent from the
 corpus, retrieval is weak, the cap scope is underspecified, or a material

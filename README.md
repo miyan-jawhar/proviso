@@ -41,7 +41,7 @@ This is intentionally a precision-first policy rather than fuzzy entity resoluti
 - Vendor identity binding normalizes punctuation and `&`/`and`, but does not fuzzy-match typos, DBAs, subsidiaries, or renamed entities.
 - Users and feedback persist in local SQLite (`data/enterprise_ledger.db`) for local runs; this is not a production identity, audit, or retention design.
 - Gemini is the default LLM for open-ended interpretation. The deterministic monthly-cap calculation runs locally, while a fully offline conversational setup requires a configured Ollama model.
-- The 43-case API suite and whole-ledger metrics validate against authored synthetic ground truth. Five additional public-domain-style multi-currency fixtures provide a separate extraction check.
+- The 43-case API suite and whole-ledger metrics validate against authored synthetic ground truth. Eight unmodified public SEC EDGAR Exhibit 10 filings (`data/real_contracts/`) provide a separate held-out extraction, Chroma RAG, and 3-agent scorecard check.
 
 ### Capability Evidence Boundaries
 
@@ -90,31 +90,33 @@ Three specialist nodes operate under a stateful supervisor: legal evidence feeds
                     +----------------------------------------------+
 ```
 
-**Routing logic:** Cross-domain queries (e.g., *"Are we overpaying Vendor X?"*) route to `legal_agent` to extract the contract cap and term dates, then to `finance_agent` to aggregate contract-valid monthly spend, and finally to `risk_synthesizer` to emit a structured `{overall_severity, risk_dimensions, recommended_actions}` scorecard. Single-domain queries bypass unused nodes.
+**Routing logic:** Cross-domain queries (e.g., *"Are we overpaying Vendor X?"*) execute sequentially by evidence dependency: `legal_agent` extracts the contractual monthly cap, currency, and term dates, `finance_agent` aggregates contract-valid monthly spend and writes structured breach metrics, and `risk_synthesizer` emits a `{overall_severity, risk_dimensions, recommended_actions}` scorecard rendered in the final report and UI. Single-domain queries bypass unused nodes.
 
 ---
 
-## Multi-Currency Contract Validation
+## SEC EDGAR & Multi-Currency Validation
 
-`MONTHLY_CAP_PATTERN` in `backend/app/agents/legal_agent.py` generalizes beyond the INR synthetic corpus to handle varied commercial clause phrasings:
+`MONTHLY_CAP_PATTERN` in `backend/app/agents/legal_agent.py` supports multiple currencies (`USD`, `GBP`, `EUR`, `INR`, plus shorthand `k`/`m` multipliers) and rejects bare percentages and non-monetary limits (such as late-fee percentages or hour caps).
 
-| Clause format | Fixture style | Extraction |
-| --- | --- | --- |
-| `maximum monthly billing cap of USD X` | GSA Schedule 70 | Pass |
-| `not to exceed $X per month` / `shall be USD X per month` | SEC EDGAR MSA | Pass |
-| `maximum monthly fee of £X` | UK Commercial SLA | Pass |
-| `not-to-exceed amount of EUR X per month` | EU Consulting Agreement | Pass |
-| `maximum monthly billing cap of INR X,XX,XXX` | Indian IT Services | Pass |
-
-Five public-domain-style fixtures (USD, GBP, EUR, INR) reside in `data/real_contracts/` with ground truth in `data/real_contracts_metadata.json`. Run the standalone extraction evaluation:
+Unmodified public filings from US SEC EDGAR Exhibit 10 contracts (`data/real_contracts/` with filing provenance in `data/real_contracts_metadata.json`) serve as an external held-out check alongside synthetic multi-currency unit tests (`backend/tests/test_cross_domain_pipeline.py`):
 
 ```bash
-python evaluation/evaluate_real_contracts.py
+# Index SEC EDGAR filings into ChromaDB (`real_contracts_validation`)
+python scripts/etl_pipeline.py --real-contracts
+
+# Seed the isolated held-out SEC SQLite ledger (`data/real_contracts_ledger.db`)
+python scripts/seed_database.py --real-contracts --reset
+
+# Evaluate single-cap recall, entity binding, GDPR, late fees, Chroma P@k, and 3-agent SEC scorecards
+python evaluation/evaluate_real_contracts.py --with-chroma
 ```
 
-Latest recorded run (`real-contracts-20261127T051331Z.json`): **5/5** cap extraction recall, **4/5** GDPR detection accuracy (1 documented false-positive where an IT Act reference triggered the GDPR keyword pattern on a no-DPA fixture), **5/5** late-fee extraction recall.
+Latest recorded runs:
+- **All 50 generated vendor contracts in ChromaDB** (`evaluation/results/all-contracts-cap-20261213T154213Z.json`): **50/50 (100.0%)** exact single-cap extraction via `legal_agent`, **0** false `ambiguous_effective_dated_cap_terms` escalations.
+- **Unmodified SEC EDGAR Exhibit 10 corpus — 8 filings** (`evaluation/results/real-contracts-20261213T154443Z.json`): **7/8** strict single-cap accuracy (**5/6** cap recall, **0** false positives), **8/8** exact entity binding, **8/8** GDPR detection, **8/8** late-fee extraction, **11/12** live Chroma RAG cases (**mean Precision@k = 1.0** over 684 chunks), and **4/4** end-to-end 3-agent SEC cross-domain scorecards (`legal_agent -> finance_agent -> risk_synthesizer` over `real_contracts_ledger.db`, 0 LLM calls).
+- **Documented external failure modes:** Stepped parenthetical fee schedules (`Applife Digital Solutions Inc.`, `$8,333/quarter ($2,777/mo)` stepping to `$16,666/quarter ($5,555/mo)`) without cap/retainer/fee prefix keywords miss the deterministic cap regex and fall through to LLM synthesis; partial shorthand queries missing legal suffixes (`"Factor Bioscience"`) conservatively escalate `unrecognized_vendor_identifier` rather than fuzzy-binding.
 
-> **Disclaimer:** These fixtures are modelled on public-domain contract structures, not actual executed contracts. Results measure extraction behavior, not production accuracy.
+> **Scope note:** The 8 SEC filings test extraction, retrieval precision, and 3-agent scorecard wiring against real filing language paired with synthetic held-out SEC ledger invoices; they remain an engineering validation sample rather than a production benchmark.
 
 ---
 
@@ -214,8 +216,11 @@ cd backend
 python -m unittest discover -s tests -v
 cd ..
 
-# Evaluate multi-currency extraction against held-out fixtures
-python evaluation/evaluate_real_contracts.py
+# Evaluate all 50 vendor contracts in live ChromaDB via legal_agent (no LLM)
+python evaluation/evaluate_all_contracts_cap.py
+
+# Evaluate multi-currency extraction, Chroma P@k, and SEC scorecards against held-out filings
+python evaluation/evaluate_real_contracts.py --with-chroma
 
 # Record no-LLM retrieval threshold trade-off (requires local Chroma index)
 python evaluation/calibrate_retrieval.py
@@ -306,7 +311,7 @@ These controls reduce risk for prototype validation; they are not a substitute f
 ├── .env.example                    # Environment variable template
 ├── data/
 │   ├── contracts/                  # Generated PDF contracts
-│   ├── real_contracts/             # Multi-currency held-out fixtures (USD/GBP/EUR/INR)
+│   ├── real_contracts/             # Unmodified US SEC EDGAR EX-10 filings
 │   ├── real_contracts_metadata.json
 │   └── seed/                       # Generated CSV seed files
 ├── scripts/                        # Data generation & ETL
@@ -339,11 +344,11 @@ These controls reduce risk for prototype validation; they are not a substitute f
 └── frontend/                       # Streamlit application
     ├── UI.py
     ├── pages/
-    │   ├── 1_💬_Chat.py
-    │   ├── 2_📊_Risk_Dashboard.py
-    │   ├── 3_💰_Cost_Analytics.py
-    │   ├── 4_🔍_XAI_Explorer.py
-    │   └── 5_✅_Proof_View.py
+    │   ├── 1_Chat.py
+    │   ├── 2_Risk_Dashboard.py
+    │   ├── 3_Cost_Analytics.py
+    │   ├── 4_XAI_Explorer.py
+    │   └── 5_Proof_View.py
     └── Dockerfile
 ```
 

@@ -10,7 +10,6 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-
 st.set_page_config(page_title="Proof view — Proviso", page_icon=":material/verified:", layout="wide")
 
 FRONTEND_ROOT = Path(__file__).resolve().parents[1]
@@ -211,18 +210,16 @@ st.caption(
 
 BACKEND_URL = os.environ.get("BACKEND_API_URL", "http://localhost:8000")
 
-# Persistent session keys
-if "audit_token" not in st.session_state:
-    st.session_state["audit_token"] = None
-if "audit_username" not in st.session_state:
-    st.session_state["audit_username"] = ""
-if "last_audit_result" not in st.session_state:
-    st.session_state["last_audit_result"] = None
-if "last_audit_query" not in st.session_state:
-    st.session_state["last_audit_query"] = ""
+# Shared session keys across pages (UI.py / Chat / Proof View)
+if "auth_token" not in st.session_state:
+    st.session_state["auth_token"] = None
+if "username" not in st.session_state:
+    st.session_state["username"] = ""
+if "audit_results_by_vendor" not in st.session_state:
+    st.session_state["audit_results_by_vendor"] = {}
 
 # ── Login panel ───────────────────────────────────────────────────────────────
-if not st.session_state["audit_token"]:
+if not st.session_state["auth_token"]:
     with st.expander("🔐 Sign in to run audit", expanded=True):
         col_u, col_p, col_btn = st.columns([2, 2, 1])
         with col_u:
@@ -241,8 +238,8 @@ if not st.session_state["audit_token"]:
                         timeout=10,
                     )
                     if resp.status_code == 200:
-                        st.session_state["audit_token"] = resp.json().get("access_token")
-                        st.session_state["audit_username"] = uname
+                        st.session_state["auth_token"] = resp.json().get("access_token")
+                        st.session_state["username"] = uname
                         st.success(f"Signed in as {uname}")
                         st.rerun()
                     else:
@@ -251,14 +248,15 @@ if not st.session_state["audit_token"]:
                     st.warning(f"Backend unreachable: {exc} — run `uvicorn app.main:app`")
 
 # ── Audit panel (authenticated) ───────────────────────────────────────────────
-if st.session_state["audit_token"]:
+if st.session_state["auth_token"]:
     _col_status, _col_signout = st.columns([4, 1])
     with _col_status:
-        st.success(f"✓ Signed in as **{st.session_state['audit_username']}**")
+        st.success(f"✓ Signed in as **{st.session_state.get('username') or 'authenticated user'}**")
     with _col_signout:
         if st.button("Sign out", key="audit_signout"):
-            st.session_state["audit_token"] = None
-            st.session_state["last_audit_result"] = None
+            st.session_state["auth_token"] = None
+            st.session_state["username"] = ""
+            st.session_state["audit_results_by_vendor"] = {}
             st.rerun()
 
     audit_queries = {
@@ -292,25 +290,28 @@ if st.session_state["audit_token"]:
                 resp = _req.post(
                     f"{BACKEND_URL}/query",
                     json={"query": query_label},
-                    headers={"Authorization": f"Bearer {st.session_state['audit_token']}"},
+                    headers={"Authorization": f"Bearer {st.session_state['auth_token']}"},
                     timeout=120,
                 )
                 if resp.status_code == 401:
-                    st.session_state["audit_token"] = None
+                    st.session_state["auth_token"] = None
                     st.error("Session expired — please sign in again.")
                     st.rerun()
                 elif resp.status_code == 200:
-                    st.session_state["last_audit_result"] = resp.json()
-                    st.session_state["last_audit_query"] = query_label
+                    st.session_state["audit_results_by_vendor"][selected_vendor] = {
+                        "query": query_label,
+                        "response": resp.json(),
+                    }
                 else:
                     st.error(f"Agent error {resp.status_code}: {resp.text[:300]}")
             except Exception as exc:
                 st.error(f"Backend unreachable: {exc}")
 
-# ── Audit result display ───────────────────────────────────────────────────────
-if st.session_state.get("last_audit_result"):
-    result = st.session_state["last_audit_result"]
-    query_used = st.session_state.get("last_audit_query", "")
+# ── Audit result display (scoped to selected_vendor) ──────────────────────────
+_vendor_audit = st.session_state["audit_results_by_vendor"].get(selected_vendor)
+if _vendor_audit:
+    result = _vendor_audit["response"]
+    query_used = _vendor_audit["query"]
 
     st.markdown(f"**Query:** *{query_used}*")
     st.markdown("---")

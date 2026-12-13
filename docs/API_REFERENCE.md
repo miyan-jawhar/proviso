@@ -49,7 +49,9 @@ The response contains:
 - `answer`: evidence-bounded analysis or a human-review handoff.
 - `cited_sources`: document filename, page, vendor, clause, and relevance.
 - `sql_queries`: read-only statements actually executed.
-- `agent_trace`: supervisor/legal/finance transitions.
+- `agent_trace`: supervisor/legal/finance/risk-synthesizer transitions.
+- `risk_scorecard`: structured `RiskScorecard` (`overall_severity`, `risk_dimensions`,
+  `recommended_actions`, `evidence_summary`, `synthesis_method`) when synthesized.
 - `review_escalations`: structured reason, recommended action, and optional
   retrieval confidence when Proviso declines a conclusion.
 

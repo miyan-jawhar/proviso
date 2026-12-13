@@ -5,12 +5,13 @@ Explainability dashboard — browse past queries, view full agent traces,
 inspect ChromaDB retrieval results, and examine SQL queries.
 """
 
-import os
 import json
+import os
 from pathlib import Path
-import streamlit as st
+
 import pandas as pd
 import requests
+import streamlit as st
 
 st.set_page_config(page_title="XAI Explorer — Proviso", page_icon="🔍", layout="wide")
 
@@ -61,7 +62,7 @@ with tab1:
     st.markdown("### Multi-Agent System Architecture")
     st.markdown("""
     The system uses a **LangGraph StateGraph** with a **Supervisor Pattern** to orchestrate
-    two specialist agents. Each query goes through these steps:
+    three specialist nodes (`legal_agent`, `finance_agent`, and `risk_synthesizer`):
     """)
 
     st.markdown("""
@@ -70,32 +71,27 @@ with tab1:
         A[User Query] --> B[Supervisor Node]
         B -->|Contract/Compliance| C[Legal Agent - RAG]
         B -->|Payment/Invoice| D[Finance Agent - SQL]
-        B -->|Both needed| C
         C --> B
         D --> B
-        B -->|All info gathered| E[Final Report]
+        B -->|Both legal & finance gathered| S[Risk Synthesizer]
+        S --> B
+        B -->|Complete or escalated| E[Final Report + Scorecard]
         C --> F[(ChromaDB)]
-        D --> G[(PostgreSQL)]
+        D --> G[(SQLite / PostgreSQL)]
         E --> H[User Response + XAI]
     ```
     """)
 
-    col1, col2 = st.columns(2)
+    col1, col2, col3 = st.columns(3)
 
     with col1:
         st.markdown("#### ⚖️ Legal Agent (RAG)")
         st.markdown("""
         - **Role**: Compliance Auditor
-        - **Data**: 50 vendor contracts (PDFs)
-        - **Vector DB**: ChromaDB
+        - **Data**: Vendor contracts (ChromaDB)
         - **Embeddings**: `all-mpnet-base-v2`
-        - **Chunking**: Parent-Child Recursive
+        - **Identity Gate**: Normalized exact vendor binding
         - **Output**: Findings + Source Citations
-
-        **Detects:**
-        - Missing GDPR clauses
-        - High penalty terms (>10%)
-        - Weak termination protections
         """)
 
     with col2:
@@ -103,29 +99,31 @@ with tab1:
         st.markdown("""
         - **Role**: Financial Analyst
         - **Data**: 10,000+ invoice records
-        - **Database**: PostgreSQL (read-only)
-        - **Method**: Text-to-SQL generation
-        - **Safety**: Keyword blocklist + retry loop
-        - **Output**: Query results + SQL shown
+        - **Database**: SQLite / PostgreSQL (read-only)
+        - **Safety**: `sqlglot` AST allow-list + `PRAGMA query_only`
+        - **Output**: Cap-breach & metric SQL + results
+        """)
 
-        **Detects:**
-        - Overpayments vs contract cap
-        - Duplicate invoices
-        - Overdue payment clusters
+    with col3:
+        st.markdown("#### 🛡️ Risk Synthesizer")
+        st.markdown("""
+        - **Role**: Cross-Domain Scorecard
+        - **Inputs**: Legal + Finance findings
+        - **Output**: `RiskScorecard` (severity, dimensions, actions)
         """)
 
     st.markdown("---")
     st.markdown("### 🔒 Security Guardrails")
     st.info("""
-    **SQL Injection Prevention**: All agent-generated SQL is validated against a blocklist
-    (`DROP`, `DELETE`, `UPDATE`, `INSERT`, `ALTER`, `TRUNCATE`). Only `SELECT` queries are permitted.
+    **SQL Injection Prevention**: Generated SQL is parsed by `sqlglot` into a single-statement
+    read-only `SELECT`/`UNION` AST strictly over the `vendors` and `invoices` allow-list.
 
-    **Authentication**: JWT tokens (HS256) with 30-minute expiry. Refresh token rotation.
+    **Authentication**: JWT tokens (HS256) with Argon2 hashing (`pwdlib`) and refresh token rotation.
 
-    **Rate Limiting**: 30 requests/minute per user via SlowAPI.
+    **Rate Limiting**: Configured requests/minute per client IP via SlowAPI.
 
-    **Read-Only DB User**: The Finance Agent connects via `readonly_agent` PostgreSQL role
-    with only `SELECT` privileges.
+    **Read-Only DB Isolation**: Finance uses `PRAGMA query_only = ON` on local SQLite or the
+    `readonly_agent` PostgreSQL role in Docker.
     """)
 
 # ── Tab 2: Contract Index ─────────────────────────────────────────
@@ -158,9 +156,9 @@ with tab2:
 
         filtered = df[df["contract_type"].isin(type_filter)]
         if gdpr_filter == "Compliant":
-            filtered = filtered[filtered["include_gdpr"] == True]
+            filtered = filtered[filtered["include_gdpr"].astype(bool)]
         elif gdpr_filter == "Missing":
-            filtered = filtered[filtered["include_gdpr"] == False]
+            filtered = filtered[~filtered["include_gdpr"].astype(bool)]
         if risk_filter and "risk_tier" in df.columns:
             filtered = filtered[filtered["risk_tier"].isin(risk_filter)]
 

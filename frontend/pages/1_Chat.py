@@ -5,10 +5,11 @@ Natural language querying of the multi-agent system.
 Shows AI responses with expandable sources, SQL queries, and agent traces.
 """
 
-import os
 import json
-import streamlit as st
+import os
+
 import requests
+import streamlit as st
 
 st.set_page_config(page_title="Chat — Proviso", page_icon="💬", layout="wide")
 
@@ -167,13 +168,34 @@ for msg in st.session_state.chat_history:
                     for q in meta["sql_queries"]:
                         st.code(q, language="sql")
 
+            # Risk Scorecard
+            scorecard = meta.get("risk_scorecard")
+            if isinstance(scorecard, dict) and scorecard.get("overall_severity"):
+                with st.expander(
+                    f"🎯 Risk Scorecard — {scorecard['overall_severity']}",
+                    expanded=False,
+                ):
+                    st.caption(f"Synthesis method: {scorecard.get('synthesis_method', 'deterministic')}")
+                    for dim in scorecard.get("risk_dimensions", []):
+                        st.markdown(
+                            f"- **{dim.get('dimension', 'Dimension')}** "
+                            f"(`{dim.get('severity', '?')}`): {dim.get('finding', '')}"
+                        )
+                    for action in scorecard.get("recommended_actions", []):
+                        st.markdown(f"- Action: {action}")
+
             # Agent Trace
             if meta.get("agent_trace"):
                 with st.expander("🔗 Agent Trace", expanded=False):
                     for step in meta["agent_trace"]:
                         agent = step.get("agent", "?")
                         action = step.get("action", "")
-                        icon = "⚖️" if "legal" in agent else "💰" if "finance" in agent else "🎯"
+                        icon = (
+                            "⚖️" if "legal" in agent
+                            else "💰" if "finance" in agent
+                            else "🛡️" if "synthesizer" in agent
+                            else "🎯"
+                        )
                         st.markdown(f"{icon} **{agent}**: {action[:200]}")
 
             # Feedback
@@ -226,6 +248,7 @@ if query:
                         "agent_trace": data.get("agent_trace", []),
                         "iterations": data.get("iterations", 0),
                         "review_escalations": data.get("review_escalations", []),
+                        "risk_scorecard": data.get("risk_scorecard"),
                     }
 
                     if metadata["review_escalations"]:
@@ -276,6 +299,6 @@ with st.sidebar:
     st.markdown(f"**Backend:** `{API_URL}`")
 
     if st.session_state.auth_token:
-        st.success(f"🔐 Authenticated")
+        st.success("🔐 Authenticated")
     else:
         st.warning("🔓 Not authenticated — go to main page to login")
