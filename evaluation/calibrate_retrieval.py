@@ -12,7 +12,6 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-
 EVALUATION_DIR = Path(__file__).parent
 PROJECT_ROOT = EVALUATION_DIR.parent
 BACKEND_DIR = PROJECT_ROOT / "backend"
@@ -101,7 +100,8 @@ def _summary_for_threshold(probes: list[dict], threshold: float) -> dict:
         or probe["top_score"] is None
         or probe["top_score"] < threshold
     ]
-    percent = lambda count, total: round(count / total * 100, 1) if total else None
+    def percent(count: int, total: int) -> float | None:
+        return round(count / total * 100, 1) if total else None
     return {
         "threshold": threshold,
         "clear_vendor_coverage": percent(len(clear_success), len(clear)),

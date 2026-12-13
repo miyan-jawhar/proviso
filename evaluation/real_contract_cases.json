@@ -1,93 +1,159 @@
 {
-  "description": "Held-out evaluation cases for multi-currency real-contract-style fixtures",
-  "disclaimer": "Demonstration fixtures modelled on public-domain contract structures. Not actual contracts. Results are extraction behaviour tests, not production accuracy evidence.",
-  "corpus": "real",
+  "description": "Held-out evaluation queries against unmodified SEC EDGAR Exhibit 10 contracts",
+  "source": "US SEC EDGAR public filings (data/real_contracts/)",
+  "corpus": "sec_edgar",
   "cases": [
     {
-      "id": "real_001",
-      "query": "What is the monthly billing cap for Meridian Technology Solutions LLC?",
-      "category": "legal_ground_truth",
-      "corpus": "real",
-      "expected_cap_amount": 45000,
+      "id": "sec_001",
+      "query": "What is the monthly cap for Factor Bioscience Inc.?",
+      "expected_vendor": "Factor Bioscience Inc.",
+      "expected_behavior": "answer",
+      "expected_cap_amount": 416667,
       "expected_currency": "USD",
-      "expected_vendor": "Meridian Technology Solutions LLC",
-      "legal_ground_truth": {
-        "has_monthly_cap": true,
-        "cap_amount": 45000,
-        "currency": "USD",
-        "clause_contains": "maximum monthly billing cap of USD 45,000",
-        "source_file": "gsa_it_services_v1.txt"
-      }
+      "source_file": "sec_ex10_factor_bioscience.txt"
     },
     {
-      "id": "real_002",
-      "query": "Does TechOps Consulting Group have a not-to-exceed monthly amount?",
-      "category": "legal_ground_truth",
-      "corpus": "real",
-      "expected_cap_amount": 78000,
+      "id": "sec_002",
+      "query": "What is the monthly cap for CareDx, Inc.?",
+      "expected_vendor": "CareDx, Inc.",
+      "expected_behavior": "answer",
+      "expected_cap_amount": 10000,
       "expected_currency": "USD",
-      "expected_vendor": "TechOps Consulting Group Inc.",
-      "legal_ground_truth": {
-        "has_monthly_cap": true,
-        "cap_amount": 78000,
-        "currency": "USD",
-        "clause_contains": "total monthly not-to-exceed amount",
-        "source_file": "edgar_msa_tech_v2.txt"
-      }
+      "source_file": "sec_ex10_caredx_consulting.txt"
     },
     {
-      "id": "real_003",
-      "query": "What is the maximum monthly fee for Digital Transformation Partners Ltd?",
-      "category": "legal_ground_truth",
-      "corpus": "real",
-      "expected_cap_amount": 85000,
-      "expected_currency": "GBP",
-      "expected_vendor": "Digital Transformation Partners Ltd",
-      "legal_ground_truth": {
-        "has_monthly_cap": true,
-        "cap_amount": 85000,
-        "currency": "GBP",
-        "clause_contains": "maximum monthly fee of £85,000",
-        "source_file": "uk_vendor_services_v3.txt"
-      }
+      "id": "sec_003",
+      "query": "What is the monthly billing cap for Great Lakes Dredge & Dock Company, LLC?",
+      "expected_vendor": "Great Lakes Dredge & Dock Company, LLC",
+      "expected_behavior": "answer",
+      "expected_cap_amount": 12864,
+      "expected_currency": "USD",
+      "source_file": "sec_ex10_great_lakes_consulting.txt"
     },
     {
-      "id": "real_004",
-      "query": "Is EuroTech Consulting GmbH GDPR compliant?",
-      "category": "legal_ground_truth",
-      "corpus": "real",
-      "expected_vendor": "EuroTech Consulting GmbH",
-      "legal_ground_truth": {
-        "has_gdpr_equivalent": true,
-        "has_data_processing_agreement": true,
-        "source_file": "eur_consulting_v4.txt"
-      }
+      "id": "sec_004",
+      "query": "What is the monthly billing cap for Ibotta, Inc.?",
+      "expected_vendor": "Ibotta, Inc.",
+      "expected_behavior": "answer",
+      "expected_cap_amount": 500,
+      "expected_currency": "USD",
+      "source_file": "sec_ex10_ibotta_consulting.txt"
     },
     {
-      "id": "real_005",
-      "query": "Does Infra Solutions Private Limited have a data protection agreement?",
-      "category": "legal_ground_truth",
-      "corpus": "real",
-      "expected_vendor": "Infra Solutions Private Limited",
-      "legal_ground_truth": {
-        "has_gdpr_equivalent": false,
-        "has_data_processing_agreement": false,
-        "risk_level": "HIGH",
-        "source_file": "inr_enterprise_v5.txt"
-      }
+      "id": "sec_005",
+      "query": "What is the monthly cap ceiling for GigCapital4, Inc.?",
+      "expected_vendor": "GigCapital4, Inc.",
+      "expected_behavior": "answer",
+      "expected_cap_amount": 15000,
+      "expected_currency": "USD",
+      "source_file": "sec_ex10_gigcapital4_services.txt"
     },
     {
-      "id": "real_006",
-      "query": "What is the late payment penalty rate for Digital Transformation Partners Ltd?",
-      "category": "legal_ground_truth",
-      "corpus": "real",
-      "expected_vendor": "Digital Transformation Partners Ltd",
-      "legal_ground_truth": {
-        "late_payment_rate": 8.0,
-        "unit": "percent_per_annum",
-        "risk_level": "LOW",
-        "note": "UK statutory rate under Late Payment of Commercial Debts Act, not a typical monthly percentage"
-      }
+      "id": "sec_006",
+      "query": "Does InClin, Inc. have a GDPR data-protection clause?",
+      "expected_vendor": "InClin, Inc.",
+      "expected_behavior": "answer",
+      "expected_gdpr": true,
+      "expected_risk_level": "LOW",
+      "source_file": "sec_ex10_inclin_oramed_msa.txt"
+    },
+    {
+      "id": "sec_007",
+      "query": "Does Factor Bioscience Inc. have a GDPR data-protection clause?",
+      "expected_vendor": "Factor Bioscience Inc.",
+      "expected_behavior": "answer",
+      "expected_gdpr": false,
+      "expected_risk_level": "HIGH",
+      "source_file": "sec_ex10_factor_bioscience.txt"
+    },
+    {
+      "id": "sec_008",
+      "query": "What late-payment penalty applies to Factor Bioscience Inc.?",
+      "expected_vendor": "Factor Bioscience Inc.",
+      "expected_behavior": "answer",
+      "expected_late_fee_pct": 1.5,
+      "expected_risk_level": "LOW",
+      "source_file": "sec_ex10_factor_bioscience.txt"
+    },
+    {
+      "id": "sec_009",
+      "query": "What is the monthly cap for Nonexistent SEC Holdings Corp?",
+      "expected_vendor": null,
+      "expected_behavior": "human_review",
+      "expected_reason_code": "unrecognized_vendor_identifier"
+    },
+    {
+      "id": "sec_010",
+      "query": "What is the monthly cap for Applife Digital Solutions Inc.?",
+      "expected_vendor": "Applife Digital Solutions Inc.",
+      "expected_behavior": "answer",
+      "expected_cap_amount": 5555,
+      "expected_currency": "USD",
+      "source_file": "sec_ex10_applife_consulting.txt",
+      "known_limitation": "Stepped quarterly fee expressed parenthetically ($2,777/mo Q1-Q4, $5,555/mo Q5-Q8) without cap/retainer/fee prefix keywords"
+    },
+    {
+      "id": "sec_011",
+      "query": "What is the monthly cap for BellRing Brands, Inc.?",
+      "expected_vendor": "BellRing Brands, Inc.",
+      "expected_behavior": "answer",
+      "expected_cap_amount": null,
+      "expected_currency": "USD",
+      "source_file": "sec_ex10_bellring_amendment.txt"
+    },
+    {
+      "id": "sec_012",
+      "query": "What is the monthly cap for Factor Bioscience?",
+      "expected_vendor": null,
+      "expected_behavior": "human_review",
+      "expected_reason_code": "unrecognized_vendor_identifier",
+      "notes": "Conservative exact entity gate escalates shorthand prefix missing legal suffix 'Inc.'"
+    }
+  ],
+  "cross_domain_cases": [
+    {
+      "id": "sec_x01",
+      "query": "Are we overpaying Factor Bioscience Inc. based on their contract terms?",
+      "expected_vendor": "Factor Bioscience Inc.",
+      "expected_behavior": "scorecard",
+      "expected_cap_amount": 416667,
+      "expected_currency": "USD",
+      "expected_breach_months": 2,
+      "expected_severity": "CRITICAL",
+      "source_file": "sec_ex10_factor_bioscience.txt"
+    },
+    {
+      "id": "sec_x02",
+      "query": "Are we overpaying CareDx, Inc. based on their contract terms?",
+      "expected_vendor": "CareDx, Inc.",
+      "expected_behavior": "scorecard",
+      "expected_cap_amount": 10000,
+      "expected_currency": "USD",
+      "expected_breach_months": 1,
+      "expected_severity": "HIGH",
+      "source_file": "sec_ex10_caredx_consulting.txt"
+    },
+    {
+      "id": "sec_x03",
+      "query": "Are we overpaying Ibotta, Inc. based on their contract terms?",
+      "expected_vendor": "Ibotta, Inc.",
+      "expected_behavior": "scorecard",
+      "expected_cap_amount": 500,
+      "expected_currency": "USD",
+      "expected_breach_months": 0,
+      "expected_severity": "LOW",
+      "source_file": "sec_ex10_ibotta_consulting.txt"
+    },
+    {
+      "id": "sec_x04",
+      "query": "Are we overpaying GigCapital4, Inc. based on their contract terms?",
+      "expected_vendor": "GigCapital4, Inc.",
+      "expected_behavior": "scorecard",
+      "expected_cap_amount": 15000,
+      "expected_currency": "USD",
+      "expected_breach_months": 1,
+      "expected_severity": "CRITICAL",
+      "source_file": "sec_ex10_gigcapital4_services.txt"
     }
   ]
 }

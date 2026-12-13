@@ -13,7 +13,6 @@ from typing import Any
 
 import requests
 
-
 EVALUATION_DIR = Path(__file__).parent
 DEFAULT_CASES = EVALUATION_DIR / "cases.json"
 

@@ -15,12 +15,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT / "backend"))
 
 from app.agents.legal_agent import _matched_vendor_name, _unmatched_vendor_reference  # noqa: E402
-
 
 DATA_DIR = REPOSITORY_ROOT / "data"
 CONTRACTS_FILE = DATA_DIR / "contracts_metadata.json"

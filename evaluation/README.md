@@ -77,7 +77,7 @@ the same controlled testbed. It catches regressions in grouping, effective-date
 filtering, cap comparisons, and seeded-ledger drift; it does not establish
 real-world detection precision or recall.
 
-The recorded [whole-ledger result](results/cap-detection-20260724T181359Z.json)
+The [latest local run](results/cap-detection-20261213T152248Z.json)
 found all **30/30** manifest breaches with **0** false positives and **0** false
 negatives across **1,145** eligible vendor-months (1,115 true negatives). Its
 precision, recall, F1, specificity, and cap/total/excess-detail match rate are
@@ -98,7 +98,7 @@ semantic retrieval:
 python evaluation/evaluate_vendor_identity_variants.py
 ```
 
-The [recorded result](results/vendor-identity-20260724T181359Z.json) passes all
+The [latest result](results/vendor-identity-20261213T152302Z.json) passes all
 12 hand-authored boundary cases: 6/6 punctuation/conjunction or exact-name
 forms bind to the intended legal vendor, and 6/6 typos, conflicting legal
 suffixes, DBA/subsidiary references, partial names, or initials safely escalate.
@@ -161,7 +161,7 @@ synthetic cases, not statistical calibration on an independent test set.
 ### Recorded local fixture result
 
 The latest local run at the configured `0.40` threshold is saved as
-[`retrieval-calibration-20260720T181157Z.json`](results/retrieval-calibration-20260720T181157Z.json).
+[`retrieval-calibration-20261213T152245Z.json`](results/retrieval-calibration-20261213T152245Z.json).
 Across its 15 clear named-vendor and 4 unknown-vendor probes, clear-vendor
 retrieval coverage was 100%. Raw semantic retrieval safely handed off 0% of
 unknown vendors (all four retrieved a plausible but wrong contract); the exact
@@ -201,18 +201,35 @@ open-ended Gemini answer.
 | [Initial post-fix full run](results/evaluation-20260721T175212Z.json) | 43/43 (100%) | Synthetic regression suite passed after the remaining routing correction. |
 | [Post entity-gate run](results/evaluation-20260724T181747Z.json) | 43/43 (100%) | Fresh full API regression after legal-suffix/subsidiary-safe entity binding was added. |
 | [Post temporal-cap-guard run](results/evaluation-20260724T183306Z.json) | 43/43 (100%) | Fresh full API regression after the multiple-cap escalation safeguard was added. |
+| [Post Risk-Synthesizer & SEC-pattern run](results/evaluation-20261213T152744Z.json) | 43/43 (100%) | Full 43-case live API run after `risk_synthesizer` breach wiring and multi-currency `MONTHLY_CAP_PATTERN` fixes (`CRITICAL` scorecard on all 5 cross-cap breaches). |
 
 ### Current full API result
 
-The [latest post-temporal-cap-guard full suite](results/evaluation-20260724T183306Z.json) completed
-all **43/43** synthetic cases at a rate-safe 2.3-second request cadence:
+The [latest post-repair full suite](results/evaluation-20261213T152744Z.json) completed
+all **43/43** synthetic cases against the live FastAPI service:
 
 - 100% case pass, routing, citation recall, SQL-trace coverage, and answer assertions.
-- 100% security rejection and structured uncertainty handoff.
+- 100% security rejection and structured uncertainty handoff (`risk_synthesizer` emits `CRITICAL` scorecards on all 5 cross-domain breach cases).
 - 0% unsafe uncertainty conclusions and 0% false abstentions on clear cases.
 
-This is a regression result over the generated fixture corpus, not independent
-real-world validation or a production-accuracy claim.
+### All-50 Chroma Contract Cap Extraction Check
+
+`evaluate_all_contracts_cap.py` invokes `create_legal_node` directly against all 50 contracts indexed in `data/chroma_db` (`vendor_contracts`, 590 chunks) on `"What is the monthly billing cap for {vendor_name}?"`. The [latest run](results/all-contracts-cap-20261213T154213Z.json) passed **50/50 (100.0%)** with **0** false `ambiguous_effective_dated_cap_terms` escalations.
+
+### SEC EDGAR external contract evaluation
+
+`evaluate_real_contracts.py` evaluates `legal_agent`'s extraction, entity binding, GDPR,
+late-fee analysis, live Chroma RAG (`real_contracts_validation`, 684 chunks), and
+full 3-agent cross-domain graph execution (`data/real_contracts_ledger.db`)
+against 8 unmodified public SEC EDGAR Exhibit 10 filings (`data/real_contracts/`).
+The [latest run](results/real-contracts-20261213T154443Z.json) recorded:
+
+- **7/8** strict single-cap accuracy (**5/6** cap recall = `83.3%`, **0** false positives across no-cap filings including percentage escalation amendments)
+- **8/8** exact vendor-entity binding and **8/8** GDPR / late-fee extraction
+- **11/12** live `create_legal_node` Chroma RAG cases (`evaluation/real_contract_cases.json`), **mean Retrieval Precision@k = 1.0**, and **4/4** end-to-end 3-agent SEC scorecards (`CRITICAL`, `HIGH`, `LOW`, `CRITICAL` across Factor Bioscience, CareDx, Ibotta, GigCapital4)
+- **Documented failure modes:** Stepped parenthetical fee schedules without cap/retainer/fee prefix keywords (`Applife Digital Solutions Inc.`, `$8,333/quarter ($2,777/mo)` stepping to `$16,666/quarter ($5,555/mo)`) fail deterministic cap extraction and fall back to LLM synthesis (`sec_010`); shorthand queries omitting legal entity suffixes (`"Factor Bioscience"`) conservatively escalate `unrecognized_vendor_identifier` (`sec_012`).
+
+This evaluates extraction and pipeline wiring across public SEC filings with held-out ledger fixtures; it is not a general production-accuracy benchmark over private enterprise corpora.
 
 ## Limitation
 

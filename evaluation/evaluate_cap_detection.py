@@ -17,12 +17,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT / "backend"))
 
 from app.core.cap_compliance import calculate_monthly_cap_records, cap_record_key  # noqa: E402
-
 
 DATA_DIR = REPOSITORY_ROOT / "data"
 DEFAULT_DATABASE = DATA_DIR / "enterprise_ledger.db"
