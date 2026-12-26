@@ -12,9 +12,10 @@ import re
 
 from langchain_community.utilities import SQLDatabase
 from langchain_core.messages import HumanMessage, SystemMessage
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.pool import NullPool
 
+from app.agents.legal_agent import _vendor_name_profile
 from app.agents.llm_utils import response_text
 from app.agents.review import build_review_escalation
 from app.agents.state import AgentState
@@ -169,7 +170,10 @@ def create_finance_node(llm, db_url: str):
         # Keeping these templates local avoids turning simple, auditable ledger
         # questions into an availability dependency on a free-tier model. More
         # open-ended financial questions still use the LLM flow below.
-        standard_metric = _build_standard_metric_query(query, db.dialect)
+        db_vendor_names = _load_db_vendor_names(engine)
+        standard_metric = _build_standard_metric_query(
+            query, db.dialect, vendor_names=db_vendor_names
+        )
         if standard_metric:
             return _standard_metric_response(
                 state=state,
@@ -354,7 +358,30 @@ def _monthly_cap_response(
     }
 
 
-def _build_standard_metric_query(query: str, dialect: str) -> dict | None:
+def _load_db_vendor_names(engine) -> list[str]:
+    """Load canonical vendor names from the read-only vendors table."""
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(text("SELECT vendor_name FROM vendors")).fetchall()
+        return [str(row[0]) for row in rows if row[0]]
+    except Exception:
+        return []
+
+
+def _resolve_db_vendor_name(candidate: str, vendor_names: list[str] | None) -> str:
+    """Resolve harmless punctuation or &/and variants against DB vendor names."""
+    if not vendor_names or candidate in vendor_names:
+        return candidate
+    candidate_profile = _vendor_name_profile(candidate)
+    if not candidate_profile[0]:
+        return candidate
+    matches = [name for name in vendor_names if _vendor_name_profile(name) == candidate_profile]
+    return matches[0] if len(matches) == 1 else candidate
+
+
+def _build_standard_metric_query(
+    query: str, dialect: str, *, vendor_names: list[str] | None = None
+) -> dict | None:
     """Build allow-listed SQL for common one-vendor ledger audit questions."""
     normalized = query.lower()
     vendor_name = None
@@ -362,7 +389,7 @@ def _build_standard_metric_query(query: str, dialect: str) -> dict | None:
     finding_label = None
 
     spend_match = re.search(
-        r"\b(?:invoice|spend(?:\s+with)?)\s+(?:for\s+)?(.+?)\s+in\s+(\d{4})\b",
+        r"\b(?:invoice|spend(?:\s+with)?|pay|paid)\s+(?:for\s+)?(.+?)\s+in\s+(\d{4})\b",
         query,
         re.IGNORECASE,
     )
@@ -444,10 +471,11 @@ def _build_standard_metric_query(query: str, dialect: str) -> dict | None:
     vendor_name = _normalise_vendor_literal(vendor_name)
     if not vendor_name or not sql_query:
         return None
+    canonical_vendor = _resolve_db_vendor_name(vendor_name, vendor_names)
     return {
-        "vendor_name": vendor_name,
+        "vendor_name": canonical_vendor,
         "finding_label": finding_label,
-        "sql_query": sql_query.format(vendor_literal=_sql_string_literal(vendor_name)),
+        "sql_query": sql_query.format(vendor_literal=_sql_string_literal(canonical_vendor)),
     }
 
 

@@ -1,0 +1,311 @@
+"""Security, token-type, rate-limit, and live analytics API regression tests."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest.mock import patch
+
+from app.agents.finance_agent import _build_monthly_cap_sql, _build_standard_metric_query
+from app.agents.graph import _build_vectorstore, invoke_graph
+from app.agents.legal_agent import _extract_contract_cap_terms, create_legal_node
+from app.agents.risk_synthesizer import create_risk_synthesizer_node
+from app.agents.state import AgentState
+from app.agents.supervisor import create_supervisor_node
+from app.config import get_settings
+from app.core import database
+from app.core.contract_parser import extract_contract_dates
+from app.core.rate_limit import limiter
+from app.core.security import validate_sql_query
+from app.main import app
+from fastapi.testclient import TestClient
+from langchain_core.documents import Document
+from langgraph.graph import END, StateGraph
+from sqlalchemy import Column, Date, Float, Integer, MetaData, String, Table, create_engine
+
+
+class SecurityAndAnalyticsAPITests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "security-test.db"
+        self.original_env = {
+            name: os.environ.get(name)
+            for name in (
+                "DATABASE_URL",
+                "DATABASE_URL_SYNC",
+                "DATABASE_READONLY_URL",
+                "AUTH_RATE_LIMIT_PER_MINUTE",
+                "SEED_DEMO_ADMIN",
+            )
+        }
+        os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{self.db_path.as_posix()}"
+        os.environ["DATABASE_URL_SYNC"] = f"sqlite:///{self.db_path.as_posix()}"
+        os.environ["DATABASE_READONLY_URL"] = f"sqlite:///{self.db_path.as_posix()}"
+        os.environ["SEED_DEMO_ADMIN"] = "false"
+        self._create_ledger_tables()
+        get_settings.cache_clear()
+        database._engine = None
+        database._session_factory = None
+        limiter.reset()
+
+    def tearDown(self):
+        if database._engine is not None:
+            asyncio.run(database._engine.dispose())
+        database._engine = None
+        database._session_factory = None
+        limiter.reset()
+        for name, value in self.original_env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        get_settings.cache_clear()
+        self.temp_dir.cleanup()
+
+    def _create_ledger_tables(self):
+        meta = MetaData()
+        vendors = Table(
+            "vendors", meta,
+            Column("vendor_id", Integer, primary_key=True),
+            Column("vendor_name", String(255), nullable=False),
+            Column("country", String(100), nullable=False),
+            Column("risk_tier", String(20), nullable=False),
+        )
+        invoices = Table(
+            "invoices", meta,
+            Column("invoice_id", Integer, primary_key=True),
+            Column("vendor_id", Integer, nullable=False),
+            Column("invoice_date", Date, nullable=False),
+            Column("amount_due", Float, nullable=False),
+            Column("payment_status", String(20), nullable=False),
+        )
+        engine = create_engine(f"sqlite:///{self.db_path.as_posix()}")
+        meta.create_all(engine)
+        with engine.begin() as conn:
+            conn.execute(vendors.insert(), [{
+                "vendor_id": 1,
+                "vendor_name": "Live SQL Test Vendor",
+                "country": "United States",
+                "risk_tier": "HIGH",
+            }])
+            conn.execute(invoices.insert(), [
+                {"invoice_id": 1, "vendor_id": 1, "invoice_date": date(2025, 4, 10), "amount_due": 2500.0, "payment_status": "OVERDUE"},
+                {"invoice_id": 2, "vendor_id": 1, "invoice_date": date(2025, 4, 20), "amount_due": 1500.0, "payment_status": "PAID"},
+            ])
+        engine.dispose()
+
+    def test_refresh_token_rejected_on_protected_routes(self):
+        with TestClient(app) as client:
+            reg = client.post("/auth/register", json={
+                "username": "token-tester",
+                "password": "secure-password",
+                "full_name": "Token Tester",
+            })
+            self.assertEqual(reg.status_code, 201, reg.text)
+            refresh_tok = reg.json()["refresh_token"]
+
+            for path in ("/feedback", "/analytics/vendors", "/analytics/compliance"):
+                resp = client.get(path, headers={"Authorization": f"Bearer {refresh_tok}"})
+                self.assertEqual(resp.status_code, 401, f"Expected 401 for refresh token on {path}")
+
+    def test_analytics_require_auth_and_read_live_sql(self):
+        with TestClient(app) as client:
+            for path in ("/analytics/vendors", "/analytics/compliance", "/analytics/anomalies", "/analytics/cost-overview"):
+                unauth = client.get(path)
+                self.assertEqual(unauth.status_code, 401, f"Expected 401 without auth on {path}")
+
+            reg = client.post("/auth/register", json={
+                "username": "analytics-user",
+                "password": "secure-password",
+            })
+            access_tok = reg.json()["access_token"]
+            headers = {"Authorization": f"Bearer {access_tok}"}
+
+            vendors = client.get("/analytics/vendors", headers=headers)
+            self.assertEqual(vendors.status_code, 200, vendors.text)
+            rows = vendors.json()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["vendor_name"], "Live SQL Test Vendor")
+            self.assertEqual(rows[0]["total_invoices"], 2)
+            self.assertEqual(rows[0]["total_amount"], 4000.0)
+            self.assertEqual(rows[0]["overdue_count"], 1)
+
+            overview = client.get("/analytics/cost-overview", headers=headers)
+            self.assertEqual(overview.status_code, 200, overview.text)
+            data = overview.json()
+            self.assertEqual(data["totals"]["total_invoiced"], 4000.0)
+            self.assertEqual(data["totals"]["overdue"], 2500.0)
+            self.assertEqual(data["totals"]["paid"], 1500.0)
+
+    def test_demo_admin_not_seeded_when_disabled(self):
+        with TestClient(app) as client:
+            resp = client.post("/auth/login", json={"username": "admin", "password": "admin123"})
+            self.assertEqual(resp.status_code, 401)
+
+    def test_auth_login_is_rate_limited(self):
+        os.environ["AUTH_RATE_LIMIT_PER_MINUTE"] = "2"
+        get_settings.cache_clear()
+        limiter.reset()
+        with TestClient(app) as client:
+            r1 = client.post("/auth/login", json={"username": "x", "password": "y"})
+            r2 = client.post("/auth/login", json={"username": "x", "password": "y"})
+            r3 = client.post("/auth/login", json={"username": "x", "password": "y"})
+            self.assertEqual(r1.status_code, 401)
+            self.assertEqual(r2.status_code, 401)
+            self.assertEqual(r3.status_code, 429)
+
+    def test_query_masks_internal_exceptions(self):
+        with TestClient(app) as client:
+            reg = client.post("/auth/register", json={
+                "username": "query-tester",
+                "password": "secure-password",
+            })
+            headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+            with patch("app.routes.query._run_sync_query", side_effect=RuntimeError("SECRET_INTERNAL_TRACE")):
+                resp = client.post("/query", json={"query": "Show vendors"}, headers=headers)
+            self.assertEqual(resp.status_code, 500)
+            self.assertNotIn("SECRET_INTERNAL_TRACE", resp.text)
+
+    def test_demo_session_gated_by_seed_demo_admin(self):
+        with TestClient(app) as client:
+            health = client.get("/health").json()
+            self.assertFalse(health["operating_mode"]["demo_mode"])
+            disabled = client.post("/auth/demo-session")
+            self.assertEqual(disabled.status_code, 403)
+
+        os.environ["SEED_DEMO_ADMIN"] = "true"
+        get_settings.cache_clear()
+        with TestClient(app) as client:
+            health = client.get("/health").json()
+            self.assertTrue(health["operating_mode"]["demo_mode"])
+            enabled = client.post("/auth/demo-session")
+            self.assertEqual(enabled.status_code, 200)
+            tok = enabled.json()["access_token"]
+            vendors = client.get("/analytics/vendors", headers={"Authorization": f"Bearer {tok}"})
+            self.assertEqual(vendors.status_code, 200)
+
+    def test_self_service_ingest_and_csv_upload_drive_full_audit(self):
+        class _MemoryVectorStore:
+            def __init__(self):
+                self._texts: list[str] = []
+                self._metas: list[dict] = []
+
+            def add_texts(self, texts, metadatas=None, ids=None):
+                self._texts.extend(texts)
+                self._metas.extend(metadatas or [{} for _ in texts])
+
+            def get(self, include=None, where=None):
+                indices = range(len(self._metas))
+                if where and "vendor_name" in where:
+                    indices = [i for i in indices if self._metas[i].get("vendor_name") == where["vendor_name"]]
+                return {
+                    "documents": [self._texts[i] for i in indices],
+                    "metadatas": [self._metas[i] for i in indices],
+                }
+
+            def similarity_search_with_relevance_scores(self, _query, k=6, filter=None):
+                indices = range(len(self._metas))
+                if filter and "vendor_name" in filter:
+                    indices = [i for i in indices if self._metas[i].get("vendor_name") == filter["vendor_name"]]
+                return [(Document(page_content=self._texts[i], metadata=self._metas[i]), 0.91) for i in list(indices)[:k]]
+
+        mem_store = _MemoryVectorStore()
+        contract_bytes = (
+            b"MASTER SERVICES AGREEMENT\n"
+            b"Effective as of March 1, 2025, expiring on February 28, 2027.\n"
+            b"Client shall pay Vendor a maximum monthly billing cap of USD 20,000.\n"
+        )
+        csv_bytes = (
+            b"vendor_name,invoice_date,amount_due,payment_status\n"
+            b"Uploaded Cloud Corp,2025-04-10,26000.0,OVERDUE\n"
+        )
+
+        with TestClient(app) as client:
+            reg = client.post("/auth/register", json={"username": "ingester", "password": "secure-password"})
+            headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+            with patch("app.routes.ingest._get_vectorstore", return_value=mem_store):
+                ing = client.post(
+                    "/contracts/ingest",
+                    files={"file": ("uploaded_cloud.txt", contract_bytes)},
+                    data={"vendor_name": "Uploaded Cloud Corp", "currency": "USD"},
+                    headers=headers,
+                )
+            self.assertEqual(ing.status_code, 200, ing.text)
+            payload = ing.json()
+            self.assertEqual(payload["effective_date"], "2025-03-01")
+            self.assertEqual(payload["expiry_date"], "2027-02-28")
+            self.assertEqual(payload["extracted_caps"][0]["amount"], 20000)
+
+            inv = client.post(
+                "/invoices/upload",
+                files={"file": ("inv.csv", csv_bytes)},
+                headers=headers,
+            )
+            self.assertEqual(inv.status_code, 200, inv.text)
+            self.assertEqual(inv.json()["inserted_invoices"], 1)
+
+            # Verify live 3-agent graph audits uploaded contract + invoices cleanly without metadata JSON
+            class _NoLLM:
+                def invoke(self, *_args, **_kwargs):
+                    raise AssertionError("Should be deterministic")
+
+            from app.agents.finance_agent import create_finance_node
+            llm = _NoLLM()
+            wf = StateGraph(AgentState)
+            wf.add_node("supervisor", create_supervisor_node(llm))
+            wf.add_node("legal_agent", create_legal_node(llm, mem_store))
+            wf.add_node("finance_agent", create_finance_node(llm, get_settings().database_readonly_url))
+            wf.add_node("risk_synthesizer", create_risk_synthesizer_node(llm))
+            wf.add_conditional_edges(
+                "supervisor",
+                lambda s: END if s.get("next_node", "FINISH") == "FINISH" else s["next_node"],
+                {"legal_agent": "legal_agent", "finance_agent": "finance_agent", "risk_synthesizer": "risk_synthesizer", END: END},
+            )
+            wf.add_edge("legal_agent", "supervisor")
+            wf.add_edge("finance_agent", "supervisor")
+            wf.add_edge("risk_synthesizer", "supervisor")
+            wf.set_entry_point("supervisor")
+            out = invoke_graph(wf.compile(), "Are we overpaying Uploaded Cloud Corp based on their contract terms?")
+            self.assertEqual(out["risk_scorecard"]["overall_severity"], "CRITICAL")
+            self.assertEqual(out["risk_scorecard"]["evidence_summary"]["breach_months_detected"], 1)
+
+    def test_postgres_dialect_sql_and_http_chroma_configuration(self):
+        cap_sql, _ = _build_monthly_cap_sql([{
+            "vendor_name": "Acme Ltd",
+            "monthly_cap_amount": 50000,
+            "currency": "USD",
+            "effective_date": "2025-01-01",
+            "expiry_date": "2025-12-31",
+        }], dialect="postgresql")
+        self.assertIn("DATE_TRUNC('month'", cap_sql)
+        self.assertTrue(validate_sql_query(cap_sql, dialect="postgres"))
+
+        metric = _build_standard_metric_query("How much did we pay Acme Ltd in 2025?", dialect="postgresql")
+        self.assertIsNotNone(metric)
+        self.assertIn("EXTRACT(YEAR FROM i.invoice_date) = 2025", metric["sql_query"])
+        self.assertTrue(validate_sql_query(metric["sql_query"], dialect="postgres"))
+
+        settings = get_settings().model_copy(update={"use_local_chroma": False, "chroma_host": "chromadb", "chroma_port": 8000})
+        with patch("app.agents.graph.HuggingFaceEmbeddings", return_value=object()), \
+             patch("app.agents.graph.chromadb.HttpClient") as mock_http, \
+             patch("app.agents.graph.Chroma") as mock_chroma:
+            _build_vectorstore(settings)
+            mock_http.assert_called_once_with(host="chromadb", port=8000)
+            mock_chroma.assert_called_once()
+
+    def test_stepped_schedule_date_extraction_and_conflict_escalation(self):
+        txt = (
+            "Entered into as of August 9, 2023 for a period of 24 months.\n"
+            "Advisory fee: -$8,333 per quarter ($2,777 per month) Q1-Q4; "
+            "-$16,666 per quarter ($5,555 per month) Q5-Q8."
+        )
+        eff, exp = extract_contract_dates(txt)
+        self.assertEqual(eff, "2023-08-09")
+        self.assertEqual(exp, "2025-07-29")
+        terms = _extract_contract_cap_terms([(Document(page_content=txt, metadata={"vendor_name": "Stepped Co", "filename": "s.txt", "page_number": 1}), 0.9)])
+        self.assertEqual(sorted({t["monthly_cap_amount"] for t in terms}), [2777, 5555])
+

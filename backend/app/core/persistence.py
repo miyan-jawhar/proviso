@@ -95,25 +95,26 @@ async def ensure_persistence_schema(settings=None) -> None:
                     "ALTER TABLE feedback ADD COLUMN IF NOT EXISTS username VARCHAR(100)"
                 ))
 
-            existing = (await connection.execute(text("""
-                SELECT hashed_password FROM users WHERE username = :username
-            """), {"username": _DEMO_ADMIN_USERNAME})).mappings().first()
-            if existing is None:
-                await connection.execute(text("""
-                    INSERT INTO users (username, hashed_password, full_name, role, is_active)
-                    VALUES (:username, :hashed_password, :full_name, 'admin', 1)
-                """), {
-                    "username": _DEMO_ADMIN_USERNAME,
-                    "hashed_password": hash_password("admin123"),
-                    "full_name": "System Administrator",
-                })
-            elif existing["hashed_password"] == _PLACEHOLDER_ADMIN_HASH:
-                await connection.execute(text("""
-                    UPDATE users SET hashed_password = :hashed_password, role = 'admin', is_active = 1
-                    WHERE username = :username
-                """), {
-                    "username": _DEMO_ADMIN_USERNAME,
-                    "hashed_password": hash_password("admin123"),
-                })
+            if getattr(settings, "seed_demo_admin", True):
+                existing = (await connection.execute(text("""
+                    SELECT hashed_password FROM users WHERE username = :username
+                """), {"username": _DEMO_ADMIN_USERNAME})).mappings().first()
+                if existing is None:
+                    await connection.execute(text("""
+                        INSERT INTO users (username, hashed_password, full_name, role, is_active)
+                        VALUES (:username, :hashed_password, :full_name, 'admin', 1)
+                    """), {
+                        "username": _DEMO_ADMIN_USERNAME,
+                        "hashed_password": hash_password("admin123"),
+                        "full_name": "System Administrator",
+                    })
+                elif existing["hashed_password"] == _PLACEHOLDER_ADMIN_HASH:
+                    await connection.execute(text("""
+                        UPDATE users SET hashed_password = :hashed_password, role = 'admin', is_active = 1
+                        WHERE username = :username
+                    """), {
+                        "username": _DEMO_ADMIN_USERNAME,
+                        "hashed_password": hash_password("admin123"),
+                    })
     finally:
         await engine.dispose()

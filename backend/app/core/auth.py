@@ -10,29 +10,19 @@ from typing import Optional
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
+from pwdlib import PasswordHash
 
 from app.config import get_settings
 
-# Try pwdlib first, fall back to passlib
-try:
-    from pwdlib import PasswordHash
-    pwd_context = PasswordHash.recommended()
+pwd_context = PasswordHash.recommended()
 
-    def verify_password(plain: str, hashed: str) -> bool:
-        return pwd_context.verify(plain, hashed)
 
-    def hash_password(password: str) -> str:
-        return pwd_context.hash(password)
+def verify_password(plain: str, hashed: str) -> bool:
+    return pwd_context.verify(plain, hashed)
 
-except ImportError:
-    # Fallback: simple hashlib-based hashing for development
-    import hashlib
 
-    def verify_password(plain: str, hashed: str) -> bool:
-        return hashlib.sha256(plain.encode()).hexdigest() == hashed
-
-    def hash_password(password: str) -> str:
-        return hashlib.sha256(password.encode()).hexdigest()
+def hash_password(password: str) -> str:
+    return pwd_context.hash(password)
 
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
@@ -58,15 +48,14 @@ def create_refresh_token(data: dict) -> str:
     return jwt.encode(to_encode, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 
-def decode_token(token: str) -> dict:
-    """Decode and validate a JWT token."""
+def decode_token(token: str, expected_type: Optional[str] = "access") -> dict:
+    """Decode and validate a JWT token, enforcing token type when specified."""
     settings = get_settings()
     try:
         payload = jwt.decode(
             token, settings.jwt_secret_key,
             algorithms=[settings.jwt_algorithm]
         )
-        return payload
     except jwt.ExpiredSignatureError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -77,6 +66,12 @@ def decode_token(token: str) -> dict:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token",
         )
+    if expected_type is not None and payload.get("type") != expected_type:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token type",
+        )
+    return payload
 
 
 async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:

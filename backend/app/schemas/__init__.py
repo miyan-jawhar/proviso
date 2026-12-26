@@ -108,3 +108,20 @@ class CostAnomaly(BaseModel):
     actual_amount: float
     overpayment: float
     period: str
+
+
+class ContractIngestResponse(BaseModel):
+    vendor_id: int
+    vendor_name: str
+    filename: str
+    pages_extracted: int
+    chunks_indexed: int
+    effective_date: Optional[str] = None
+    expiry_date: Optional[str] = None
+    extracted_caps: list[dict] = []
+    has_stepped_or_conflicting_caps: bool = False
+
+
+class InvoiceUploadResponse(BaseModel):
+    inserted_invoices: int
+    vendors_updated: list[str] = []

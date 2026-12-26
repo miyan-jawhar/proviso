@@ -4,7 +4,9 @@ Query Route
 Main agent endpoint — accepts natural language, invokes LangGraph, returns structured response.
 """
 
+import asyncio
 import logging
+import threading
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -19,17 +21,25 @@ from app.schemas import QueryRequest, QueryResponse, ReviewEscalation, SourceCit
 router = APIRouter(tags=["Query"])
 logger = logging.getLogger("proviso.query")
 
-# Lazy-init graph (built once on first request)
+# Lazy-init graph guarded by a lock so concurrent requests never double-load embeddings
 _graph = None
+_graph_lock = threading.Lock()
 
 
 def _get_graph():
     global _graph
     if _graph is None:
-        logger.info("Building LangGraph agent graph (first request)...")
-        _graph = build_graph()
-        logger.info("Graph ready.")
+        with _graph_lock:
+            if _graph is None:
+                logger.info("Building LangGraph agent graph (first request)...")
+                _graph = build_graph()
+                logger.info("Graph ready.")
     return _graph
+
+
+def _run_sync_query(clean_query: str) -> dict:
+    graph = _get_graph()
+    return invoke_graph(graph, clean_query)
 
 
 @router.post("/query", response_model=QueryResponse)
@@ -51,11 +61,13 @@ async def query_agents(
     start = time.time()
 
     try:
-        graph = _get_graph()
-        result = invoke_graph(graph, clean_query)
-    except Exception as e:
+        result = await asyncio.to_thread(_run_sync_query, clean_query)
+    except Exception:
         logger.exception("Agent graph invocation failed")
-        raise HTTPException(status_code=500, detail=f"Agent processing failed: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail="Agent processing failed. Please verify backend dependencies and retry.",
+        )
 
     elapsed = round(time.time() - start, 2)
     logger.info(f"Query completed in {elapsed}s, iterations={result.get('iterations', 0)}")

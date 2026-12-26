@@ -142,33 +142,20 @@ def create_supervisor_node(llm):
                 "review_escalations": [],
             }
 
-        # Explicit contract-cap-overpayment questions have a fixed evidence
-        # plan. Do not let a probabilistic routing response skip one of the
-        # two required evidence sources; reserve LLM routing for ambiguous
-        # questions and final synthesis.
-        if iteration == 0 and _is_contract_cap_overpayment_question(query):
+        # Explicit cross-domain audit questions have a fixed evidence plan:
+        # Legal evidence first, Finance aggregation second, Risk Synthesizer third.
+        if iteration == 0 and _needs_both_legal_and_finance(query):
             return _route_response("legal_agent", context, iteration)
         if (
-            context.get("contract_cap_terms")
+            _needs_both_legal_and_finance(query)
+            and (
+                context.get("contract_cap_terms")
+                or any(message.get("role") == "legal_agent" for message in messages)
+            )
             and "finance_findings" not in context
-            and _is_contract_cap_overpayment_question(query)
+            and not any(message.get("role") == "finance_agent" for message in messages)
         ):
             return _route_response("finance_agent", context, iteration)
-        if context.get("finance_findings") and _is_contract_cap_overpayment_question(query):
-            return {
-                "next_node": "FINISH",
-                "final_report": _compile_final_report(state),
-                "iteration_count": iteration + 1,
-                "context_data": context,
-                "messages": [{
-                    "role": "supervisor",
-                    "content": "Compiled contract-cap evidence with the financial analysis.",
-                }],
-                "cited_sources": [],
-                "sql_queries": [],
-                "error_log": [],
-                "review_escalations": [],
-            }
 
         # Common ledger-only audit metrics have one evidence source. Route and
         # finish deterministically so free-tier supervisor availability cannot
@@ -379,6 +366,27 @@ def _is_contract_cap_overpayment_question(query: str) -> bool:
         normalized,
     ))
     return mentions_contract and mentions_finance
+
+
+def _needs_both_legal_and_finance(query: str) -> bool:
+    """Identify compound questions requiring both legal clauses and ledger queries."""
+    if _is_contract_cap_overpayment_question(query):
+        return True
+    cleaned = re.sub(
+        r"\b(?:late[-\s]?payment\s+(?:penalty|fee)|payment\s+(?:penalty|terms?|period))\b",
+        "",
+        query.lower(),
+    )
+    has_legal = bool(re.search(
+        r"\b(contract|agreement|gdpr|data[-\s]?protection|termination|"
+        r"penalty|late[-\s]?fee|vendor\s+obligation)\b",
+        cleaned,
+    ))
+    has_finance = bool(re.search(
+        r"\b(invoice|invoices|payment|payments|pay|paid|spend|cost|overdue|duplicate|overpay(?:ing|ment)?|ledger)\b",
+        cleaned,
+    ))
+    return has_legal and has_finance
 
 
 def _is_finance_evidence_question(query: str) -> bool:

@@ -85,6 +85,11 @@ class Settings(BaseSettings):
 
     # ── Rate Limiting & CORS ───────────────────────────────────────
     rate_limit_per_minute: int = 30
+    auth_rate_limit_per_minute: int = 15
+    seed_demo_admin: bool = Field(
+        default=True,
+        description="Seed local demo admin account at startup (disable outside local dev)",
+    )
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:8501", "http://127.0.0.1:8501"],
         description="Allowed CORS origins for browser clients",

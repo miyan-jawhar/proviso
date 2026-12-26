@@ -17,7 +17,7 @@ from slowapi.errors import RateLimitExceeded
 from app.config import get_settings
 from app.core.persistence import ensure_persistence_schema
 from app.core.rate_limit import limiter
-from app.routes import auth, feedback, health, query
+from app.routes import auth, feedback, health, ingest, query
 
 # ── Logging ────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -107,6 +107,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 app.include_router(auth.router)
 app.include_router(query.router)
 app.include_router(feedback.router)
+app.include_router(ingest.router)
 app.include_router(health.router)
 
 

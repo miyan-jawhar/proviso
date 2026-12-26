@@ -37,8 +37,36 @@ class _McclainVectorStore:
             "4.3 A late payment fee of 2% per month shall be applied to all outstanding invoices."
         ),
         metadata={
+            "vendor_id": "3",
             "vendor_name": "Mcclain, Miller and Henderson",
             "filename": "contract_001_Mcclain_Miller_and_Henderson.pdf",
+            "page_number": 2,
+            "effective_date": "2024-01-01",
+            "expiry_date": "2026-12-31",
+        },
+    )
+
+    def get(self, include=None, where=None):
+        if where:
+            return {"documents": [self._doc.page_content], "metadatas": [self._doc.metadata]}
+        return {"metadatas": [self._doc.metadata]}
+
+    def similarity_search_with_relevance_scores(self, _query, **_kwargs):
+        return [(self._doc, 0.92)]
+
+
+class _HighPenaltyStore:
+    """Simulates a contract with both a monthly cap breach and a 37% penalty clause."""
+
+    _doc = Document(
+        page_content=(
+            "4.1 Maximum monthly billing cap of INR 456,170.\n"
+            "4.3 A late payment fee of 37% per month applies to overdue balances."
+        ),
+        metadata={
+            "vendor_id": "3",
+            "vendor_name": "Mcclain, Miller and Henderson",
+            "filename": "contract_003_Mcclain_Miller_and_Henderson.pdf",
             "page_number": 2,
             "effective_date": "2024-01-01",
             "expiry_date": "2026-12-31",
@@ -150,3 +178,76 @@ class CrossDomainPipelineTests(unittest.TestCase):
         self.assertIn("CRITICAL", out["final_report"])
         self.assertIn("BREACH: 4 calendar month(s)", out["final_report"])
         self.assertIn("URGENT: Engage vendor for overpayment recovery", out["final_report"])
+
+    def test_compound_cap_and_penalty_query_surfaces_high_penalty_dimension(self):
+        db_path = Path(__file__).resolve().parents[2] / "data" / "enterprise_ledger.db"
+        if not db_path.exists():
+            self.skipTest("Seeded SQLite ledger not present.")
+
+        llm = _NeverCallLLM()
+        workflow = StateGraph(AgentState)
+        workflow.add_node("supervisor", create_supervisor_node(llm))
+        workflow.add_node("legal_agent", create_legal_node(llm, _HighPenaltyStore()))
+        workflow.add_node("finance_agent", create_finance_node(llm, get_settings().database_readonly_url))
+        workflow.add_node("risk_synthesizer", create_risk_synthesizer_node(llm))
+
+        def route(state: AgentState) -> str:
+            nxt = state.get("next_node", "FINISH")
+            return END if nxt == "FINISH" else nxt
+
+        workflow.add_conditional_edges(
+            "supervisor",
+            route,
+            {
+                "legal_agent": "legal_agent",
+                "finance_agent": "finance_agent",
+                "risk_synthesizer": "risk_synthesizer",
+                END: END,
+            },
+        )
+        workflow.add_edge("legal_agent", "supervisor")
+        workflow.add_edge("finance_agent", "supervisor")
+        workflow.add_edge("risk_synthesizer", "supervisor")
+        workflow.set_entry_point("supervisor")
+        graph = workflow.compile()
+
+        out = invoke_graph(
+            graph,
+            "Check Mcclain, Miller and Henderson for late-payment penalty risk and cap breaches.",
+        )
+
+        dims = {d["dimension"]: d["severity"] for d in out["risk_scorecard"]["risk_dimensions"]}
+        self.assertEqual(dims.get("Cap Compliance"), "CRITICAL")
+        self.assertEqual(dims.get("Late-Payment Penalty"), "HIGH")
+        self.assertIn("Late-Payment Penalty (HIGH)", out["final_report"])
+
+    def test_vendor_id_lookup_and_unknown_id_handling(self):
+        node = create_legal_node(_NeverCallLLM(), _McclainVectorStore())
+        ok_res = node({
+            "messages": [{"role": "user", "content": "What late-payment penalty applies to vendor with ID 3?"}],
+            "context_data": {},
+            "iteration_count": 0,
+        })
+        self.assertEqual(ok_res["review_escalations"], [])
+        self.assertIn("Mcclain, Miller and Henderson", ok_res["messages"][0]["content"])
+
+        unknown_res = node({
+            "messages": [{"role": "user", "content": "What late-payment penalty applies to vendor with ID 999?"}],
+            "context_data": {},
+            "iteration_count": 0,
+        })
+        self.assertEqual(unknown_res["review_escalations"][0]["reason_code"], "unrecognized_vendor_identifier")
+
+    def test_finance_standard_metric_normalizes_ampersand_vendor_name(self):
+        db_path = Path(__file__).resolve().parents[2] / "data" / "enterprise_ledger.db"
+        if not db_path.exists():
+            self.skipTest("Seeded SQLite ledger not present.")
+
+        node = create_finance_node(_NeverCallLLM(), get_settings().database_readonly_url)
+        res = node({
+            "messages": [{"role": "user", "content": "What is the total overdue amount for Mcclain, Miller & Henderson?"}],
+            "context_data": {},
+            "iteration_count": 0,
+        })
+        self.assertEqual(res["review_escalations"], [])
+        self.assertIn("'Mcclain, Miller and Henderson'", res["sql_queries"][0])

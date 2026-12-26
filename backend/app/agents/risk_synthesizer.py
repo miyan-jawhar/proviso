@@ -231,7 +231,7 @@ def _detect_penalty_risk(legal_text: str) -> dict | None:
     )
     if not match:
         match = re.search(
-            r"(?:penalty|late[-\s]?(?:payment\s+)?fee)\s+of\s+(\d+(?:\.\d+)?)\s*%",
+            r"(?:penalty|late[-\s]?(?:payment\s+)?fee)\s+(?:of|is)\s+(\d+(?:\.\d+)?)\s*%",
             legal_text,
             re.IGNORECASE,
         )
