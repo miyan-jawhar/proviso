@@ -5,23 +5,19 @@ Explainability dashboard — browse past queries, view full agent traces,
 inspect ChromaDB retrieval results, and examine SQL queries.
 """
 
-import json
 import os
+import sys
 from pathlib import Path
 
 import pandas as pd
 import requests
 import streamlit as st
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from api_client import api_get, render_inline_login  # noqa: E402
+
 st.set_page_config(page_title="XAI Explorer — Proviso", page_icon="🔍", layout="wide")
 
-FRONTEND_ROOT = Path(__file__).resolve().parents[1]
-PROJECT_ROOT = (
-    FRONTEND_ROOT.parent
-    if (FRONTEND_ROOT.parent / "data").exists()
-    else FRONTEND_ROOT
-)
-DATA_DIR = PROJECT_ROOT / "data"
 API_URL = os.getenv("BACKEND_API_URL", "http://localhost:8000")
 
 # ── Header ─────────────────────────────────────────────────────────
@@ -130,11 +126,8 @@ with tab1:
 with tab2:
     st.markdown("### 📄 Indexed Contract Documents")
 
-    metadata_file = DATA_DIR / "contracts_metadata.json"
-    if metadata_file.exists():
-        with open(metadata_file) as f:
-            contracts = json.load(f)
-
+    contracts = api_get("/analytics/vendors") if render_inline_login("xai_contracts") else None
+    if contracts:
         df = pd.DataFrame(contracts)
 
         # Filters
@@ -178,7 +171,7 @@ with tab2:
         )
 
         st.caption(f"Showing {len(filtered)} of {len(df)} contracts")
-    else:
+    elif st.session_state.get("auth_token"):
         st.warning("Contract metadata not found.")
 
 # ── Tab 3: Query History ──────────────────────────────────────────

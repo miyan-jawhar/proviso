@@ -158,6 +158,7 @@ with c1:
 with c2:
     st.info("💰 **Cost Analytics** — Payment anomalies & overspend detection")
     st.info("🔍 **XAI Explorer** — Source citations, SQL queries, and agent traces")
+    st.info("📄 **Upload & Audit** — Ingest custom PDFs & CSVs into the live 3-agent pipeline")
 
 st.markdown("---")
 st.markdown("### 🏗️ Architecture")
@@ -185,9 +186,16 @@ with st.sidebar:
             st.rerun()
     else:
         st.warning("Not authenticated")
+        from api_client import activate_demo_session, is_demo_mode_enabled
+
+        if is_demo_mode_enabled():
+            if st.button("Launch Local Demo Session", type="primary", use_container_width=True):
+                if activate_demo_session():
+                    st.rerun()
+
         with st.form("login_form"):
-            username = st.text_input("Username", value="admin")
-            password = st.text_input("Password", type="password", value="admin123")
+            username = st.text_input("Username", value="", placeholder="admin")
+            password = st.text_input("Password", type="password", value="")
             submit = st.form_submit_button("Login", use_container_width=True)
 
             if submit:

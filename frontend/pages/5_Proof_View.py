@@ -2,49 +2,47 @@
 
 from __future__ import annotations
 
-import json
-import os
+import sys
 from pathlib import Path
 
 import altair as alt
 import pandas as pd
+import requests
 import streamlit as st
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from api_client import (  # noqa: E402
+    API_URL,
+    api_get,
+    build_audit_alert_json,
+    build_audit_brief_markdown,
+    render_inline_login,
+)
+
 st.set_page_config(page_title="Proof view — Proviso", page_icon=":material/verified:", layout="wide")
-
-FRONTEND_ROOT = Path(__file__).resolve().parents[1]
-PROJECT_ROOT = FRONTEND_ROOT.parent if (FRONTEND_ROOT.parent / "data").exists() else FRONTEND_ROOT
-DATA_DIR = PROJECT_ROOT / "data"
-METADATA_FILE = DATA_DIR / "contracts_metadata.json"
-INVOICES_CSV = DATA_DIR / "seed" / "invoices.csv"
-VENDORS_CSV = DATA_DIR / "seed" / "vendors.csv"
-
-
-@st.cache_data
-def load_proof_data() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Load the local synthetic fixture once, then filter it interactively."""
-    if not all(path.exists() for path in (METADATA_FILE, INVOICES_CSV, VENDORS_CSV)):
-        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
-
-    with METADATA_FILE.open(encoding="utf-8") as handle:
-        contracts = pd.DataFrame(json.load(handle))
-    invoices = pd.read_csv(INVOICES_CSV)
-    invoices["invoice_date"] = pd.to_datetime(invoices["invoice_date"])
-    vendors = pd.read_csv(VENDORS_CSV)
-    return contracts, invoices, vendors
-
-
-contracts, invoices, vendors = load_proof_data()
-if contracts.empty or invoices.empty or vendors.empty:
-    st.error("Local proof data is missing. Generate contracts and invoices before opening this view.")
-    st.code("python scripts/generate_contracts.py\npython scripts/generate_invoices.py")
-    st.stop()
 
 st.title("Proof view")
 st.caption("Same ledger. Same vendor. One flawed comparison versus one contract-valid decision.")
 
+if not render_inline_login("proof"):
+    st.stop()
+
+if "audit_results_by_vendor" not in st.session_state:
+    st.session_state["audit_results_by_vendor"] = {}
+
+vendors_payload = api_get("/analytics/vendors")
+overview_payload = api_get("/analytics/cost-overview")
+
+if not vendors_payload or not overview_payload:
+    st.error("Unable to load vendor contracts and ledger records from the API.")
+    st.stop()
+
+contracts_df = pd.DataFrame(vendors_payload)
+monthly_all = pd.DataFrame(overview_payload.get("monthly_vendor_records", []))
+avg_by_vendor = overview_payload.get("average_invoice_by_vendor", {})
+
 default_vendor = "Mcclain, Miller and Henderson"
-vendor_names = contracts["vendor_name"].sort_values().tolist()
+vendor_names = contracts_df["vendor_name"].sort_values().tolist()
 default_index = vendor_names.index(default_vendor) if default_vendor in vendor_names else 0
 selected_vendor = st.selectbox(
     "Vendor",
@@ -53,29 +51,23 @@ selected_vendor = st.selectbox(
     help="The default vendor demonstrates why an invoice average cannot test a monthly contract cap.",
 )
 
-contract = contracts.loc[contracts["vendor_name"] == selected_vendor].iloc[0]
+contract = contracts_df.loc[contracts_df["vendor_name"] == selected_vendor].iloc[0]
 vendor_id = int(contract["vendor_id"])
 effective_date = pd.Timestamp(contract["effective_date"])
 expiry_date = pd.Timestamp(contract["expiry_date"])
 monthly_cap = float(contract["monthly_cap"])
 
-vendor_invoices = invoices.loc[invoices["vendor_id"] == vendor_id].copy()
-contract_valid = vendor_invoices.loc[
-    (vendor_invoices["invoice_date"] >= effective_date)
-    & (vendor_invoices["invoice_date"] <= expiry_date)
-].copy()
-contract_valid["month"] = contract_valid["invoice_date"].dt.strftime("%Y-%m")
 monthly = (
-    contract_valid.groupby("month", as_index=False)
-    .agg(monthly_invoiced=("amount_due", "sum"), invoice_count=("invoice_id", "count"))
-    .sort_values("month")
+    monthly_all.loc[monthly_all["vendor_id"] == vendor_id].sort_values("month").copy()
+    if not monthly_all.empty
+    else pd.DataFrame(columns=["month", "monthly_invoiced", "monthly_cap", "excess", "invoice_count", "is_breach"])
 )
-monthly["monthly_cap"] = monthly_cap
-monthly["excess"] = (monthly["monthly_invoiced"] - monthly_cap).clip(lower=0)
-monthly["decision"] = monthly["excess"].gt(0).map({True: "Breach", False: "Within cap"})
-breaches = monthly.loc[monthly["decision"] == "Breach"].copy()
-average_invoice = float(contract_valid["amount_due"].mean())
+monthly["decision"] = monthly["excess"].gt(0).map({True: "Breach", False: "Within cap"}) if not monthly.empty else []
+breaches = monthly.loc[monthly["decision"] == "Breach"].copy() if not monthly.empty else pd.DataFrame()
+
+average_invoice = float(avg_by_vendor.get(str(vendor_id), 0.0))
 naive_says_no_breach = average_invoice <= monthly_cap
+total_valid_invoices = int(monthly["invoice_count"].sum()) if not monthly.empty else 0
 
 left, right = st.columns(2, vertical_alignment="top")
 with left:
@@ -115,42 +107,42 @@ with st.container(border=True):
     evidence, computation, outcome = st.columns(3, vertical_alignment="top")
     with evidence:
         st.markdown("**1. Contract evidence**")
-        st.write(contract["filename"])
-        st.caption(f"{contract['contract_number']} · {effective_date:%d %b %Y} to {expiry_date:%d %b %Y}")
+        st.write(contract.get("filename", "Unknown"))
+        st.caption(f"{contract.get('contract_number', '?')} · {effective_date:%d %b %Y} to {expiry_date:%d %b %Y}")
         st.caption(f"Indexed term: maximum monthly billing cap of ₹{monthly_cap:,.0f}.")
     with computation:
         st.markdown("**2. Constrained computation**")
-        st.write(f"{len(contract_valid):,} contract-valid invoices")
+        st.write(f"{total_valid_invoices:,} contract-valid invoices")
         st.caption(f"Grouped into {len(monthly)} vendor-month records; dates outside the term are excluded.")
     with outcome:
         st.markdown("**3. Evidence-bounded outcome**")
         st.write("No over-cap month found" if breaches.empty else f"{len(breaches)} months require review")
         st.caption("Page-level retrieval citations and the agent trace are available through the authenticated Chat route.")
 
-chart_data = monthly.copy()
-bars = alt.Chart(chart_data).mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(
-    x=alt.X("month:N", title="Contract-valid calendar month", sort=None),
-    y=alt.Y("monthly_invoiced:Q", title="Invoice total (INR)"),
-    color=alt.Color(
-        "decision:N",
-        scale=alt.Scale(domain=["Within cap", "Breach"], range=["#4C78A8", "#E45756"]),
-        legend=alt.Legend(title="Decision"),
-    ),
-    tooltip=[
-        alt.Tooltip("month:N", title="Month"),
-        alt.Tooltip("monthly_invoiced:Q", title="Monthly invoices", format=",.2f"),
-        alt.Tooltip("monthly_cap:Q", title="Contract cap", format=",.2f"),
-        alt.Tooltip("excess:Q", title="Excess", format=",.2f"),
-        alt.Tooltip("invoice_count:Q", title="Invoices"),
-    ],
-)
-cap_rule = alt.Chart(pd.DataFrame({"monthly_cap": [monthly_cap]})).mark_rule(
-    color="#F2A900", strokeDash=[6, 4], size=2
-).encode(y="monthly_cap:Q")
-st.altair_chart(
-    (bars + cap_rule).properties(height=360, title="Monthly invoice totals against the cited cap"),
-    width="stretch",
-)
+if not monthly.empty:
+    bars = alt.Chart(monthly).mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(
+        x=alt.X("month:N", title="Contract-valid calendar month", sort=None),
+        y=alt.Y("monthly_invoiced:Q", title="Invoice total (INR)"),
+        color=alt.Color(
+            "decision:N",
+            scale=alt.Scale(domain=["Within cap", "Breach"], range=["#4C78A8", "#E45756"]),
+            legend=alt.Legend(title="Decision"),
+        ),
+        tooltip=[
+            alt.Tooltip("month:N", title="Month"),
+            alt.Tooltip("monthly_invoiced:Q", title="Monthly invoices", format=",.2f"),
+            alt.Tooltip("monthly_cap:Q", title="Contract cap", format=",.2f"),
+            alt.Tooltip("excess:Q", title="Excess", format=",.2f"),
+            alt.Tooltip("invoice_count:Q", title="Invoices"),
+        ],
+    )
+    cap_rule = alt.Chart(pd.DataFrame({"monthly_cap": [monthly_cap]})).mark_rule(
+        color="#F2A900", strokeDash=[6, 4], size=2
+    ).encode(y="monthly_cap:Q")
+    st.altair_chart(
+        (bars + cap_rule).properties(height=360, title="Monthly invoice totals against the cited cap"),
+        width="stretch",
+    )
 
 if not breaches.empty:
     st.subheader("Exact breach months")
@@ -205,109 +197,64 @@ st.subheader("🤖 Live Agent Audit")
 st.caption(
     "Trigger the full 3-agent pipeline for this vendor. "
     "Legal Agent retrieves contract clauses (RAG) → Finance Agent queries the ledger (SQL) "
-    "→ Risk Synthesizer compiles a scorecard. Requires authentication."
+    "→ Risk Synthesizer compiles a scorecard."
 )
 
-BACKEND_URL = os.environ.get("BACKEND_API_URL", "http://localhost:8000")
+_col_status, _col_signout = st.columns([4, 1])
+with _col_status:
+    st.success(f"✓ Signed in as **{st.session_state.get('username') or 'authenticated user'}**")
+with _col_signout:
+    if st.button("Sign out", key="audit_signout"):
+        st.session_state["auth_token"] = None
+        st.session_state["username"] = ""
+        st.session_state["audit_results_by_vendor"] = {}
+        st.rerun()
 
-# Shared session keys across pages (UI.py / Chat / Proof View)
-if "auth_token" not in st.session_state:
-    st.session_state["auth_token"] = None
-if "username" not in st.session_state:
-    st.session_state["username"] = ""
-if "audit_results_by_vendor" not in st.session_state:
-    st.session_state["audit_results_by_vendor"] = {}
+audit_queries = {
+    f"Are we overpaying {selected_vendor} based on their contract terms?":
+        "Cross-domain: cap audit (Legal → Finance → Risk Synthesizer)",
+    f"What is the monthly billing cap for {selected_vendor}?":
+        "Legal: cap extraction (RAG)",
+    f"Does {selected_vendor} have a GDPR data protection clause?":
+        "Legal: GDPR check (RAG)",
+    f"Show me invoice totals for {selected_vendor} by month":
+        "Finance: spend analysis (SQL)",
+}
+query_label = st.selectbox(
+    "Audit query",
+    list(audit_queries.keys()),
+    format_func=lambda q: f"{audit_queries[q]}",
+    key="audit_query_select",
+)
+st.caption(f"Query: *{query_label}*")
 
-# ── Login panel ───────────────────────────────────────────────────────────────
-if not st.session_state["auth_token"]:
-    with st.expander("🔐 Sign in to run audit", expanded=True):
-        col_u, col_p, col_btn = st.columns([2, 2, 1])
-        with col_u:
-            uname = st.text_input("Username", value="admin", key="audit_uname")
-        with col_p:
-            pwd = st.text_input("Password", type="password", value="admin123", key="audit_pwd")
-        with col_btn:
-            st.write("")
-            st.write("")
-            if st.button("Sign in", key="audit_login_btn"):
-                try:
-                    import requests as _req
-                    resp = _req.post(
-                        f"{BACKEND_URL}/auth/login",
-                        json={"username": uname, "password": pwd},
-                        timeout=10,
-                    )
-                    if resp.status_code == 200:
-                        st.session_state["auth_token"] = resp.json().get("access_token")
-                        st.session_state["username"] = uname
-                        st.success(f"Signed in as {uname}")
-                        st.rerun()
-                    else:
-                        st.error(f"Login failed ({resp.status_code}) — start the backend first.")
-                except Exception as exc:
-                    st.warning(f"Backend unreachable: {exc} — run `uvicorn app.main:app`")
+if st.button(
+    f"🔍 Run Agent Audit for {selected_vendor}",
+    type="primary",
+    key="run_audit_btn",
+):
+    with st.spinner("Running 3-agent pipeline… Legal Agent → Finance Agent → Risk Synthesizer"):
+        try:
+            resp = requests.post(
+                f"{API_URL}/query",
+                json={"query": query_label},
+                headers={"Authorization": f"Bearer {st.session_state['auth_token']}"},
+                timeout=120,
+            )
+            if resp.status_code == 401:
+                st.session_state["auth_token"] = None
+                st.error("Session expired — please sign in again.")
+                st.rerun()
+            elif resp.status_code == 200:
+                st.session_state["audit_results_by_vendor"][selected_vendor] = {
+                    "query": query_label,
+                    "response": resp.json(),
+                }
+            else:
+                st.error(f"Agent error {resp.status_code}: {resp.text[:300]}")
+        except Exception as exc:
+            st.error(f"Backend unreachable: {exc}")
 
-# ── Audit panel (authenticated) ───────────────────────────────────────────────
-if st.session_state["auth_token"]:
-    _col_status, _col_signout = st.columns([4, 1])
-    with _col_status:
-        st.success(f"✓ Signed in as **{st.session_state.get('username') or 'authenticated user'}**")
-    with _col_signout:
-        if st.button("Sign out", key="audit_signout"):
-            st.session_state["auth_token"] = None
-            st.session_state["username"] = ""
-            st.session_state["audit_results_by_vendor"] = {}
-            st.rerun()
-
-    audit_queries = {
-        f"Are we overpaying {selected_vendor} based on their contract terms?":
-            "Cross-domain: cap audit (Legal → Finance → Risk Synthesizer)",
-        f"What is the monthly billing cap for {selected_vendor}?":
-            "Legal: cap extraction (RAG)",
-        f"Does {selected_vendor} have a GDPR data protection clause?":
-            "Legal: GDPR check (RAG)",
-        f"Show me invoice totals for {selected_vendor} by month":
-            "Finance: spend analysis (SQL)",
-    }
-    query_label = st.selectbox(
-        "Audit query",
-        list(audit_queries.keys()),
-        format_func=lambda q: f"{audit_queries[q]}",
-        key="audit_query_select",
-    )
-    st.caption(f"Query: *{query_label}*")
-
-    if st.button(
-        f"🔍 Run Agent Audit for {selected_vendor}",
-        type="primary",
-        key="run_audit_btn",
-    ):
-        import requests as _req
-        with st.spinner(
-            "Running 3-agent pipeline… Legal Agent → Finance Agent → Risk Synthesizer"
-        ):
-            try:
-                resp = _req.post(
-                    f"{BACKEND_URL}/query",
-                    json={"query": query_label},
-                    headers={"Authorization": f"Bearer {st.session_state['auth_token']}"},
-                    timeout=120,
-                )
-                if resp.status_code == 401:
-                    st.session_state["auth_token"] = None
-                    st.error("Session expired — please sign in again.")
-                    st.rerun()
-                elif resp.status_code == 200:
-                    st.session_state["audit_results_by_vendor"][selected_vendor] = {
-                        "query": query_label,
-                        "response": resp.json(),
-                    }
-                else:
-                    st.error(f"Agent error {resp.status_code}: {resp.text[:300]}")
-            except Exception as exc:
-                st.error(f"Backend unreachable: {exc}")
-
-# ── Audit result display (scoped to selected_vendor) ──────────────────────────
 _vendor_audit = st.session_state["audit_results_by_vendor"].get(selected_vendor)
 if _vendor_audit:
     result = _vendor_audit["response"]
@@ -316,7 +263,6 @@ if _vendor_audit:
     st.markdown(f"**Query:** *{query_used}*")
     st.markdown("---")
 
-    # Risk Scorecard (shown prominently if available)
     scorecard = result.get("risk_scorecard")
     if scorecard and isinstance(scorecard, dict):
         severity = scorecard.get("overall_severity", "UNKNOWN")
@@ -336,7 +282,7 @@ if _vendor_audit:
                 for dim in dims:
                     dim_sev = dim.get("severity", "?")
                     dim_icon = _sev_icons.get(dim_sev, "⚪")
-                    dcol1, dcol2 = st.columns([1, 4])
+                    dcol1, dcol2 = st.columns([1.4, 3.6])
                     with dcol1:
                         st.metric(dim.get("dimension", "Risk"), f"{dim_icon} {dim_sev}")
                     with dcol2:
@@ -348,14 +294,12 @@ if _vendor_audit:
                 for action in actions:
                     st.markdown(f"- {action}")
 
-    # Agent answer
     answer = result.get("answer", "")
     if answer:
         with st.container(border=True):
             st.markdown("### 📋 Agent Response")
             st.markdown(answer)
 
-    # Contract citations
     sources = result.get("cited_sources", [])
     if sources:
         with st.expander(f"📄 Contract Citations ({len(sources)})", expanded=False):
@@ -368,14 +312,12 @@ if _vendor_audit:
                 if src.get("clause"):
                     st.caption(f"> {src['clause'][:200]}")
 
-    # SQL queries
     sql_queries = result.get("sql_queries", [])
     if sql_queries:
         with st.expander(f"🗄️ Executed SQL ({len(sql_queries)})", expanded=False):
             for sql in sql_queries:
                 st.code(sql, language="sql")
 
-    # Agent trace
     trace = result.get("agent_trace", [])
     if trace:
         with st.expander(f"🔗 Agent Trace ({len(trace)} steps)", expanded=False):
@@ -384,7 +326,6 @@ if _vendor_audit:
                 content = step.get("action", step.get("content", ""))[:300]
                 st.markdown(f"**{role}:** {content}")
 
-    # Flags & escalations
     errors = result.get("error_log", [])
     escalations = result.get("review_escalations", [])
     if errors or escalations:
@@ -396,5 +337,23 @@ if _vendor_audit:
                     f"**{esc.get('agent', 'agent')}** [{esc.get('reason_code', '')}]: "
                     f"{esc.get('reason', '')}"
                 )
+
+    dl1, dl2 = st.columns(2)
+    with dl1:
+        st.download_button(
+            "Download Audit Brief (.md)",
+            data=build_audit_brief_markdown(query_used, result),
+            file_name="proviso_proof_audit_brief.md",
+            mime="text/markdown",
+            key="proof_dl_md",
+        )
+    with dl2:
+        st.download_button(
+            "Download Incident Alert (.json)",
+            data=build_audit_alert_json(query_used, result),
+            file_name="proviso_proof_alert.json",
+            mime="application/json",
+            key="proof_dl_json",
+        )
 
 st.caption("Synthetic demonstration fixture. This view validates the contract-month policy; it is not evidence of real-world savings or independently measured accuracy.")

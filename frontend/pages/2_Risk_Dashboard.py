@@ -4,27 +4,18 @@
 Compliance metrics, vendor risk heatmap, GDPR gap analysis.
 """
 
-import json
-import os
+import sys
 from pathlib import Path
 
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-import requests
 import streamlit as st
 
-st.set_page_config(page_title="Risk Dashboard — Proviso", page_icon="📊", layout="wide")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from api_client import api_get, render_inline_login  # noqa: E402
 
-API_URL = os.getenv("BACKEND_API_URL", "http://localhost:8000")
-FRONTEND_ROOT = Path(__file__).resolve().parents[1]
-PROJECT_ROOT = (
-    FRONTEND_ROOT.parent
-    if (FRONTEND_ROOT.parent / "data").exists()
-    else FRONTEND_ROOT
-)
-DATA_DIR = PROJECT_ROOT / "data"
-METADATA_FILE = DATA_DIR / "contracts_metadata.json"
+st.set_page_config(page_title="Risk Dashboard — Proviso", page_icon="📊", layout="wide")
 
 # ── Header ─────────────────────────────────────────────────────────
 st.markdown("""
@@ -55,28 +46,16 @@ st.markdown("""
 
 
 def load_data():
-    """Load contract metadata — try API first, fall back to local file."""
-    try:
-        resp = requests.get(f"{API_URL}/analytics/vendors", timeout=5)
-        if resp.status_code == 200:
-            return pd.DataFrame(resp.json())
-    except Exception:
-        pass
-
-    # Fallback: load from local file
-    if METADATA_FILE.exists():
-        with open(METADATA_FILE) as f:
-            data = json.load(f)
-        return pd.DataFrame(data)
-
-    return pd.DataFrame()
+    """Load vendor compliance data from the authenticated backend API."""
+    if not render_inline_login("risk"):
+        return pd.DataFrame()
+    payload = api_get("/analytics/vendors")
+    return pd.DataFrame(payload) if payload else pd.DataFrame()
 
 
 df = load_data()
 
 if df.empty:
-    st.warning("No contract data found. Run the data generation scripts first.")
-    st.code("python scripts/generate_contracts.py\npython scripts/generate_invoices.py")
     st.stop()
 
 # ── KPI Row ────────────────────────────────────────────────────────

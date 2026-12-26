@@ -7,9 +7,14 @@ Shows AI responses with expandable sources, SQL queries, and agent traces.
 
 import json
 import os
+import sys
+from pathlib import Path
 
 import requests
 import streamlit as st
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from api_client import build_audit_alert_json, build_audit_brief_markdown  # noqa: E402
 
 st.set_page_config(page_title="Chat — Proviso", page_icon="💬", layout="wide")
 
@@ -124,7 +129,7 @@ with st.expander("📝 Example Queries", expanded=False):
                 st.session_state.pending_query = ex
 
 # ── Chat History Display ───────────────────────────────────────────
-for msg in st.session_state.chat_history:
+for idx, msg in enumerate(st.session_state.chat_history):
     with st.chat_message(msg["role"], avatar="🧑‍💼" if msg["role"] == "user" else "🤖"):
         st.markdown(msg["content"])
 
@@ -198,9 +203,9 @@ for msg in st.session_state.chat_history:
                         )
                         st.markdown(f"{icon} **{agent}**: {action[:200]}")
 
-            # Feedback
-            fcol1, fcol2, _ = st.columns([1, 1, 6])
-            msg_key = f"fb_{hash(msg['content'][:50])}"
+            # Feedback & Audit Export
+            fcol1, fcol2, fcol3, fcol4, _ = st.columns([1, 1, 2.2, 2.2, 2])
+            msg_key = f"fb_{idx}"
             with fcol1:
                 if st.button("👍", key=f"{msg_key}_up"):
                     if submit_feedback(msg.get("query_text", ""), msg["content"], 5):
@@ -209,6 +214,22 @@ for msg in st.session_state.chat_history:
                 if st.button("👎", key=f"{msg_key}_down"):
                     if submit_feedback(msg.get("query_text", ""), msg["content"], 1):
                         st.toast("Feedback noted. We'll improve!", icon="📝")
+            with fcol3:
+                st.download_button(
+                    "Export Brief (.md)",
+                    data=build_audit_brief_markdown(msg.get("query_text", ""), {**meta, "answer": msg["content"]}),
+                    file_name=f"proviso_audit_{idx}.md",
+                    mime="text/markdown",
+                    key=f"{msg_key}_dl_md",
+                )
+            with fcol4:
+                st.download_button(
+                    "Alert Payload (.json)",
+                    data=build_audit_alert_json(msg.get("query_text", ""), {**meta, "answer": msg["content"]}),
+                    file_name=f"proviso_alert_{idx}.json",
+                    mime="application/json",
+                    key=f"{msg_key}_dl_json",
+                )
 
 # ── Chat Input ─────────────────────────────────────────────────────
 pending = st.session_state.pop("pending_query", None)

@@ -1,12 +1,13 @@
 """
-💰 Cost Analytics
-==================
-Payment anomaly detection, contract cap vs actual spend, overpayment analysis.
+Cost Analytics
+===============
+Payment anomaly detection, contract cap vs actual spend, and overpayment analysis
+backed by live SQL queries through the authenticated backend API.
 """
 
-import csv
-import json
-import os
+from __future__ import annotations
+
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -14,20 +15,11 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from api_client import api_get, render_inline_login  # noqa: E402
+
 st.set_page_config(page_title="Cost Analytics — Proviso", page_icon="💰", layout="wide")
 
-FRONTEND_ROOT = Path(__file__).resolve().parents[1]
-PROJECT_ROOT = (
-    FRONTEND_ROOT.parent
-    if (FRONTEND_ROOT.parent / "data").exists()
-    else FRONTEND_ROOT
-)
-DATA_DIR = PROJECT_ROOT / "data"
-METADATA_FILE = DATA_DIR / "contracts_metadata.json"
-INVOICES_CSV = DATA_DIR / "seed" / "invoices.csv"
-VENDORS_CSV = DATA_DIR / "seed" / "vendors.csv"
-
-# ── Header ─────────────────────────────────────────────────────────
 st.markdown("""
 <style>
     .cost-header {
@@ -45,57 +37,30 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-
-@st.cache_data
-def load_invoices():
-    if not INVOICES_CSV.exists():
-        return pd.DataFrame()
-    df = pd.read_csv(INVOICES_CSV)
-    df["invoice_date"] = pd.to_datetime(df["invoice_date"])
-    return df
-
-
-@st.cache_data
-def load_vendors():
-    if not VENDORS_CSV.exists():
-        return pd.DataFrame()
-    return pd.read_csv(VENDORS_CSV)
-
-
-@st.cache_data
-def load_contracts():
-    if not METADATA_FILE.exists():
-        return pd.DataFrame()
-    with open(METADATA_FILE) as f:
-        return pd.DataFrame(json.load(f))
-
-
-invoices = load_invoices()
-vendors = load_vendors()
-contracts = load_contracts()
-
-if invoices.empty:
-    st.warning("No invoice data found. Run the data generation scripts first.")
-    st.code("python scripts/generate_contracts.py\npython scripts/generate_invoices.py")
+if not render_inline_login("cost"):
     st.stop()
 
-# Merge invoices with vendor names
-inv_merged = invoices.merge(vendors, on="vendor_id", how="left")
+overview = api_get("/analytics/cost-overview")
+if not overview:
+    st.warning("Cost overview could not be loaded from the backend API.")
+    st.stop()
+
+totals = overview.get("totals", {})
+total_spend = float(totals.get("total_invoiced", 0.0))
+paid_total = float(totals.get("paid", 0.0))
+overdue_total = float(totals.get("overdue", 0.0))
+pending_total = float(totals.get("pending", 0.0))
 
 # ── KPI Row ────────────────────────────────────────────────────────
-total_spend = inv_merged["amount_due"].sum()
-paid_total = inv_merged[inv_merged["payment_status"] == "PAID"]["amount_due"].sum()
-overdue_total = inv_merged[inv_merged["payment_status"] == "OVERDUE"]["amount_due"].sum()
-pending_total = inv_merged[inv_merged["payment_status"] == "PENDING"]["amount_due"].sum()
-
 c1, c2, c3, c4 = st.columns(4)
 with c1:
     st.metric("Total Invoiced", f"₹{total_spend/1e7:.1f} Cr")
 with c2:
-    st.metric("Paid", f"₹{paid_total/1e7:.1f} Cr", delta=f"{paid_total/total_spend*100:.0f}%")
+    pct_paid = f"{paid_total/total_spend*100:.0f}%" if total_spend else "0%"
+    st.metric("Paid", f"₹{paid_total/1e7:.1f} Cr", delta=pct_paid)
 with c3:
-    st.metric("Overdue", f"₹{overdue_total/1e7:.1f} Cr",
-              delta=f"-{overdue_total/total_spend*100:.1f}%", delta_color="inverse")
+    pct_overdue = f"-{overdue_total/total_spend*100:.1f}%" if total_spend else "0%"
+    st.metric("Overdue", f"₹{overdue_total/1e7:.1f} Cr", delta=pct_overdue, delta_color="inverse")
 with c4:
     st.metric("Pending", f"₹{pending_total/1e7:.1f} Cr")
 
@@ -103,60 +68,47 @@ st.markdown("---")
 
 # ── Monthly Payment Trends ────────────────────────────────────────
 st.markdown("### 📈 Monthly Payment Trends")
-
-inv_merged["month"] = inv_merged["invoice_date"].dt.to_period("M").astype(str)
-monthly = inv_merged.groupby(["month", "payment_status"])["amount_due"].sum().reset_index()
-
-fig_trend = px.area(
-    monthly, x="month", y="amount_due", color="payment_status",
-    color_discrete_map={"PAID": "#2ed573", "PENDING": "#ffa502", "OVERDUE": "#ff4757"},
-    labels={"amount_due": "Amount (INR)", "month": "Month"},
-)
-fig_trend.update_layout(
-    height=400,
-    paper_bgcolor="rgba(0,0,0,0)",
-    plot_bgcolor="rgba(0,0,0,0)",
-    font=dict(color="#ccc"),
-    xaxis=dict(showgrid=False),
-    yaxis=dict(showgrid=True, gridcolor="rgba(255,255,255,0.05)"),
-    legend=dict(orientation="h", y=1.1),
-    margin=dict(t=10, l=10, r=10, b=40),
-)
-st.plotly_chart(fig_trend, use_container_width=True)
+monthly = pd.DataFrame(overview.get("monthly_status_series", []))
+if not monthly.empty:
+    fig_trend = px.area(
+        monthly,
+        x="month",
+        y="amount_due",
+        color="payment_status",
+        color_discrete_map={"PAID": "#2ed573", "PENDING": "#ffa502", "OVERDUE": "#ff4757"},
+        labels={"amount_due": "Amount (INR)", "month": "Month"},
+    )
+    fig_trend.update_layout(
+        height=400,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(color="#ccc"),
+        xaxis=dict(showgrid=False),
+        yaxis=dict(showgrid=True, gridcolor="rgba(255,255,255,0.05)"),
+        legend=dict(orientation="h", y=1.1),
+        margin=dict(t=10, l=10, r=10, b=40),
+    )
+    st.plotly_chart(fig_trend, use_container_width=True)
+else:
+    st.info("No invoice records found in ledger.")
 
 st.markdown("---")
 
 # ── Contract Cap vs Actual Spend ──────────────────────────────────
 st.markdown("### 🔴 Contract Cap vs Actual Payments")
 
-if not contracts.empty and "monthly_cap" in contracts.columns:
-    # A monthly cap is compared with the SUM of invoices in a contract-valid
-    # month.  An average invoice amount can conceal a monthly cap breach.
-    cap_context = contracts[["vendor_id", "monthly_cap", "effective_date", "expiry_date"]].copy()
-    cap_context["effective_date"] = pd.to_datetime(cap_context["effective_date"])
-    cap_context["expiry_date"] = pd.to_datetime(cap_context["expiry_date"])
-    cap_invoices = inv_merged.merge(cap_context, on="vendor_id", how="inner")
-    cap_invoices = cap_invoices[
-        (cap_invoices["invoice_date"] >= cap_invoices["effective_date"])
-        & (cap_invoices["invoice_date"] <= cap_invoices["expiry_date"])
-    ].copy()
-    cap_invoices["year_month"] = cap_invoices["invoice_date"].dt.to_period("M").astype(str)
-    monthly_vendor = (
-        cap_invoices.groupby(["vendor_id", "vendor_name", "year_month", "monthly_cap"], as_index=False)
-        .agg(monthly_invoiced=("amount_due", "sum"), invoice_count=("invoice_id", "count"))
-    )
-    monthly_vendor["overpayment"] = (monthly_vendor["monthly_invoiced"] - monthly_vendor["monthly_cap"]).clip(lower=0)
-    breach_months = monthly_vendor[monthly_vendor["overpayment"] > 0]
+monthly_vendor = pd.DataFrame(overview.get("monthly_vendor_records", []))
+avg_by_vendor = overview.get("average_invoice_by_vendor", {})
 
-    # Make the domain-correctness finding visible before the general dashboard.
-    # An average invoice can fall below a monthly cap while calendar-month sums breach it.
+if not monthly_vendor.empty:
+    breach_months = monthly_vendor[monthly_vendor["is_breach"]].copy()
     demo_vendor_name = "Mcclain, Miller and Henderson"
-    demo_invoices = cap_invoices[cap_invoices["vendor_name"] == demo_vendor_name]
-    demo_months = monthly_vendor[monthly_vendor["vendor_name"] == demo_vendor_name].sort_values("year_month")
-    if not demo_invoices.empty and not demo_months.empty:
+    demo_months = monthly_vendor[monthly_vendor["vendor_name"] == demo_vendor_name].sort_values("month")
+    if not demo_months.empty:
+        demo_vid = str(int(demo_months["vendor_id"].iloc[0]))
         demo_cap = float(demo_months["monthly_cap"].iloc[0])
-        average_invoice = float(demo_invoices["amount_due"].mean())
-        demo_breaches = demo_months[demo_months["overpayment"] > 0]
+        average_invoice = float(avg_by_vendor.get(demo_vid, 0.0))
+        demo_breaches = demo_months[demo_months["is_breach"]]
 
         st.markdown("### 🎬 Why average-invoice logic fails")
         st.caption(
@@ -172,14 +124,14 @@ if not contracts.empty and "monthly_cap" in contracts.columns:
             st.metric("Policy-aware breach months", len(demo_breaches))
             st.metric(
                 "Largest monthly excess",
-                f"₹{demo_breaches['overpayment'].max():,.0f}" if not demo_breaches.empty else "₹0",
+                f"₹{demo_breaches['excess'].max():,.0f}" if not demo_breaches.empty else "₹0",
             )
             st.error("Correct conclusion: the cited cap was exceeded in calendar-month totals.")
 
         demo_chart = go.Figure()
         demo_chart.add_trace(go.Bar(
             name="Monthly invoices",
-            x=demo_months["year_month"],
+            x=demo_months["month"],
             y=demo_months["monthly_invoiced"],
             marker_color=["#ff4757" if value > demo_cap else "#667eea" for value in demo_months["monthly_invoiced"]],
         ))
@@ -201,21 +153,18 @@ if not contracts.empty and "monthly_cap" in contracts.columns:
         st.plotly_chart(demo_chart, use_container_width=True)
 
     st.markdown("---")
-    cap_df = (
-        breach_months.groupby(["vendor_id", "vendor_name", "monthly_cap"], as_index=False)
-        .agg(
-            breach_months=("year_month", "count"),
-            highest_monthly_invoiced=("monthly_invoiced", "max"),
-            overpayment=("overpayment", "sum"),
-            largest_monthly_excess=("overpayment", "max"),
+    if not breach_months.empty:
+        cap_df = (
+            breach_months.groupby(["vendor_id", "vendor_name", "monthly_cap"], as_index=False)
+            .agg(
+                breach_months=("month", "count"),
+                highest_monthly_invoiced=("monthly_invoiced", "max"),
+                overpayment=("excess", "sum"),
+                largest_monthly_excess=("excess", "max"),
+            )
         )
-    )
-    cap_df["is_over"] = True
+        over_vendors = cap_df.sort_values("overpayment", ascending=False).head(15)
 
-    # Top overpaying vendors
-    over_vendors = cap_df[cap_df["is_over"]].sort_values("overpayment", ascending=False).head(15)
-
-    if not over_vendors.empty:
         fig_cap = go.Figure()
         fig_cap.add_trace(go.Bar(
             name="Contract Cap",
@@ -242,7 +191,6 @@ if not contracts.empty and "monthly_cap" in contracts.columns:
         )
         st.plotly_chart(fig_cap, use_container_width=True)
 
-        # Overpayment summary table
         st.markdown("#### 💸 Overpayment Summary")
         display_df = over_vendors[[
             "vendor_name", "monthly_cap", "breach_months", "highest_monthly_invoiced",
@@ -252,13 +200,12 @@ if not contracts.empty and "monthly_cap" in contracts.columns:
             "Vendor", "Monthly Cap (INR)", "Breach Months", "Highest Invoiced Month (INR)",
             "Largest Monthly Excess (INR)", "Total Excess Across Breach Months (INR)",
         ]
-        display_df = display_df.round(0)
-        st.dataframe(display_df, use_container_width=True, hide_index=True)
+        st.dataframe(display_df.round(0), use_container_width=True, hide_index=True)
 
         with st.expander("Show vendor-month calculations", expanded=False):
             monthly_display = breach_months[[
-                "vendor_name", "year_month", "monthly_cap", "monthly_invoiced", "overpayment", "invoice_count",
-            ]].sort_values(["vendor_name", "year_month"])
+                "vendor_name", "month", "monthly_cap", "monthly_invoiced", "excess", "invoice_count",
+            ]].sort_values(["vendor_name", "month"])
             st.dataframe(monthly_display.round(0), use_container_width=True, hide_index=True)
     else:
         st.success("✅ No vendors are exceeding their contract caps.")
@@ -269,57 +216,51 @@ st.markdown("---")
 
 # ── Invoice Amount Distribution (Anomaly Scatter) ─────────────────
 st.markdown("### 🎯 Invoice Amount Distribution & Outliers")
+sample_df = pd.DataFrame(overview.get("invoice_sample", []))
+if not sample_df.empty:
+    col_f1, col_f2 = st.columns(2)
+    with col_f1:
+        status_filter = st.multiselect(
+            "Payment Status", ["PAID", "PENDING", "OVERDUE"],
+            default=["PAID", "PENDING", "OVERDUE"],
+        )
+    with col_f2:
+        top_n = st.slider("Top N vendors by spend", 5, 50, 20)
 
-# Filter options
-col_f1, col_f2 = st.columns(2)
-with col_f1:
-    status_filter = st.multiselect(
-        "Payment Status", ["PAID", "PENDING", "OVERDUE"],
-        default=["PAID", "PENDING", "OVERDUE"]
+    filtered = sample_df[sample_df["payment_status"].isin(status_filter)]
+    top_vendors = filtered.groupby("vendor_name")["amount_due"].sum().nlargest(top_n).index
+    filtered_top = filtered[filtered["vendor_name"].isin(top_vendors)]
+
+    fig_scatter = px.scatter(
+        filtered_top,
+        x="invoice_date",
+        y="amount_due",
+        color="payment_status",
+        hover_data=["vendor_name"],
+        color_discrete_map={"PAID": "#2ed573", "PENDING": "#ffa502", "OVERDUE": "#ff4757"},
+        opacity=0.6,
+        labels={"amount_due": "Invoice Amount (INR)", "invoice_date": "Date"},
     )
-with col_f2:
-    top_n = st.slider("Top N vendors by spend", 5, 50, 20)
-
-filtered = inv_merged[inv_merged["payment_status"].isin(status_filter)]
-top_vendors = filtered.groupby("vendor_name")["amount_due"].sum().nlargest(top_n).index
-filtered_top = filtered[filtered["vendor_name"].isin(top_vendors)]
-
-fig_scatter = px.scatter(
-    filtered_top,
-    x="invoice_date",
-    y="amount_due",
-    color="payment_status",
-    hover_data=["vendor_name"],
-    color_discrete_map={"PAID": "#2ed573", "PENDING": "#ffa502", "OVERDUE": "#ff4757"},
-    opacity=0.6,
-    labels={"amount_due": "Invoice Amount (INR)", "invoice_date": "Date"},
-)
-fig_scatter.update_layout(
-    height=400,
-    paper_bgcolor="rgba(0,0,0,0)",
-    plot_bgcolor="rgba(0,0,0,0)",
-    font=dict(color="#ccc"),
-    xaxis=dict(showgrid=False),
-    yaxis=dict(showgrid=True, gridcolor="rgba(255,255,255,0.05)"),
-    legend=dict(orientation="h", y=1.1),
-    margin=dict(t=10, l=10, r=10, b=40),
-)
-st.plotly_chart(fig_scatter, use_container_width=True)
+    fig_scatter.update_layout(
+        height=400,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(color="#ccc"),
+        xaxis=dict(showgrid=False),
+        yaxis=dict(showgrid=True, gridcolor="rgba(255,255,255,0.05)"),
+        legend=dict(orientation="h", y=1.1),
+        margin=dict(t=10, l=10, r=10, b=40),
+    )
+    st.plotly_chart(fig_scatter, use_container_width=True)
 
 # ── Duplicate Payment Detection ───────────────────────────────────
 st.markdown("---")
 st.markdown("### 🔍 Potential Duplicate Payments")
-
-dup_cols = ["vendor_id", "invoice_date", "amount_due"]
-if all(c in inv_merged.columns for c in dup_cols):
-    inv_merged["_date_str"] = inv_merged["invoice_date"].dt.strftime("%Y-%m-%d")
-    dup_check = inv_merged.groupby(["vendor_id", "_date_str", "amount_due"]).size().reset_index(name="count")
-    dups = dup_check[dup_check["count"] > 1].merge(vendors, on="vendor_id", how="left")
-
-    if not dups.empty:
-        st.error(f"⚠️ Found {len(dups)} potential duplicate payment entries!")
-        disp_dups = dups[["vendor_name", "_date_str", "amount_due", "count"]].copy()
-        disp_dups.columns = ["Vendor", "Date", "Amount (INR)", "Occurrences"]
-        st.dataframe(disp_dups, use_container_width=True, hide_index=True)
-    else:
-        st.success("✅ No duplicate payments detected.")
+dups = pd.DataFrame(overview.get("duplicate_payments", []))
+if not dups.empty:
+    st.error(f"⚠️ Found {len(dups)} potential duplicate payment entries!")
+    dups_disp = dups[["vendor_name", "invoice_date", "amount_due", "occurrences"]].copy()
+    dups_disp.columns = ["Vendor", "Date", "Amount (INR)", "Occurrences"]
+    st.dataframe(dups_disp, use_container_width=True, hide_index=True)
+else:
+    st.success("✅ No duplicate payments detected.")
