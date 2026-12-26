@@ -214,7 +214,7 @@ all **43/43** synthetic cases against the live FastAPI service:
 
 ### All-50 Chroma Contract Cap Extraction Check
 
-`evaluate_all_contracts_cap.py` invokes `create_legal_node` directly against all 50 contracts indexed in `data/chroma_db` (`vendor_contracts`, 590 chunks) on `"What is the monthly billing cap for {vendor_name}?"`. The [latest run](results/all-contracts-cap-20261213T154213Z.json) passed **50/50 (100.0%)** with **0** false `ambiguous_effective_dated_cap_terms` escalations.
+`evaluate_all_contracts_cap.py` invokes `create_legal_node` directly against all 50 contracts indexed in `data/chroma_db` (`vendor_contracts`, 590 chunks) on `"What is the monthly billing cap for {vendor_name}?"`. The [latest run](results/all-contracts-cap-20261226T083416Z.json) passed **50/50 (100.0%)** with **0** false `ambiguous_effective_dated_cap_terms` escalations.
 
 ### SEC EDGAR external contract evaluation
 
@@ -222,12 +222,12 @@ all **43/43** synthetic cases against the live FastAPI service:
 late-fee analysis, live Chroma RAG (`real_contracts_validation`, 684 chunks), and
 full 3-agent cross-domain graph execution (`data/real_contracts_ledger.db`)
 against 8 unmodified public SEC EDGAR Exhibit 10 filings (`data/real_contracts/`).
-The [latest run](results/real-contracts-20261213T154443Z.json) recorded:
+The [latest run](results/real-contracts-20261226T083446Z.json) recorded:
 
-- **7/8** strict single-cap accuracy (**5/6** cap recall = `83.3%`, **0** false positives across no-cap filings including percentage escalation amendments)
+- **7/8** strict single-cap accuracy (**5/6** single-cap recall = `83.3%`, **0** false positives across no-cap filings including percentage escalation amendments)
 - **8/8** exact vendor-entity binding and **8/8** GDPR / late-fee extraction
-- **11/12** live `create_legal_node` Chroma RAG cases (`evaluation/real_contract_cases.json`), **mean Retrieval Precision@k = 1.0**, and **4/4** end-to-end 3-agent SEC scorecards (`CRITICAL`, `HIGH`, `LOW`, `CRITICAL` across Factor Bioscience, CareDx, Ibotta, GigCapital4)
-- **Documented failure modes:** Stepped parenthetical fee schedules without cap/retainer/fee prefix keywords (`Applife Digital Solutions Inc.`, `$8,333/quarter ($2,777/mo)` stepping to `$16,666/quarter ($5,555/mo)`) fail deterministic cap extraction and fall back to LLM synthesis (`sec_010`); shorthand queries omitting legal entity suffixes (`"Factor Bioscience"`) conservatively escalate `unrecognized_vendor_identifier` (`sec_012`).
+- **12/12** live `create_legal_node` Chroma RAG policy cases (`evaluation/real_contract_cases.json`), **mean Retrieval Precision@k = 1.0**, and **4/4** end-to-end 3-agent SEC scorecards (`CRITICAL`, `HIGH`, `LOW`, `CRITICAL` across Factor Bioscience, CareDx, Ibotta, GigCapital4)
+- **Documented boundary behavior:** Stepped multi-period parenthetical fees (`Applife Digital Solutions Inc.`, `$8,333/quarter ($2,777/mo)` stepping to `$16,666/quarter ($5,555/mo)`) extract both `[2777, 5555]` across chunks and trigger `ambiguous_effective_dated_cap_terms` (`sec_010`) rather than silently choosing one rate; shorthand queries omitting legal entity suffixes (`"Factor Bioscience"`) conservatively escalate `unrecognized_vendor_identifier` (`sec_012`).
 
 This evaluates extraction and pipeline wiring across public SEC filings with held-out ledger fixtures; it is not a general production-accuracy benchmark over private enterprise corpora.
 

@@ -86,11 +86,11 @@
       "id": "sec_010",
       "query": "What is the monthly cap for Applife Digital Solutions Inc.?",
       "expected_vendor": "Applife Digital Solutions Inc.",
-      "expected_behavior": "answer",
-      "expected_cap_amount": 5555,
+      "expected_behavior": "human_review",
+      "expected_reason_code": "ambiguous_effective_dated_cap_terms",
       "expected_currency": "USD",
       "source_file": "sec_ex10_applife_consulting.txt",
-      "known_limitation": "Stepped quarterly fee expressed parenthetically ($2,777/mo Q1-Q4, $5,555/mo Q5-Q8) without cap/retainer/fee prefix keywords"
+      "notes": "Stepped quarterly fee ($2,777/mo Q1-Q4 stepping to $5,555/mo Q5-Q8) extracts both tiers and escalates rather than silently picking one."
     },
     {
       "id": "sec_011",

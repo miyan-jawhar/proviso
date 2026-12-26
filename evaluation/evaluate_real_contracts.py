@@ -226,7 +226,7 @@ def evaluate_live_chroma_cases(cases_path: Path, real_settings=None, vectorstore
 
         expected_vendor = case.get("expected_vendor")
         precision_at_k: float | None = None
-        if expected_vendor:
+        if expected_vendor and case["expected_behavior"] == "answer":
             if cited:
                 matching = [
                     s for s in cited

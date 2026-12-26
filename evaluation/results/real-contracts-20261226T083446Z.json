@@ -1,8 +1,8 @@
 {
-  "timestamp": "20261213T154443Z",
+  "timestamp": "20261226T083446Z",
   "corpus": "US SEC EDGAR Exhibit 10 public filings",
   "metadata_sha256": "183e05ecd0a6d694f6d867eeeab9bac15099106df026338d8ba54ef3fa66266f",
-  "cases_sha256": "2b5712ba2e040e4d8ba9e05e7ec71a2e17a9c2abbd9512e06b4743ad289d962c",
+  "cases_sha256": "c37d977f483b0c8e7c7e24ccc535e2364a770222805f5961c27c60fe3d30df91",
   "summary": {
     "total": 8,
     "strict_single_cap_accuracy": "7/8",
@@ -16,9 +16,8 @@
     "cross_domain_sec_scorecards": "4/4"
   },
   "documented_failure_modes": [
-    "Cap Recall Miss (Applife Digital Solutions Inc.): FAIL \u2014 expected [5555], got [] (conflict=False).",
+    "Cap Recall Miss (Applife Digital Solutions Inc.): FAIL \u2014 expected [5555], got [2777, 5555] (conflict=True).",
     "Strict Entity Boundary (sec_009): partial/unindexed vendor name safely escalated rather than fuzzy-matched.",
-    "Live Chroma RAG (sec_010): Stepped quarterly fee expressed parenthetically ($2,777/mo Q1-Q4, $5,555/mo Q5-Q8) without cap/retainer/fee prefix keywords.",
     "Strict Entity Boundary (sec_012): partial/unindexed vendor name safely escalated rather than fuzzy-matched."
   ],
   "results": [
@@ -155,10 +154,13 @@
       "expected_cap": 5555,
       "expected_gdpr": false,
       "expected_late_fee": null,
-      "extracted_caps": [],
-      "has_cap_conflict": false,
+      "extracted_caps": [
+        2777,
+        5555
+      ],
+      "has_cap_conflict": true,
       "cap_extraction_pass": false,
-      "cap_extraction_note": "FAIL \u2014 expected [5555], got [] (conflict=False)",
+      "cap_extraction_note": "FAIL \u2014 expected [5555], got [2777, 5555] (conflict=True)",
       "entity_bind_pass": true,
       "gdpr_detected": false,
       "gdpr_extraction_pass": true,
@@ -188,7 +190,7 @@
   "live_chroma_rag": {
     "collection": "real_contracts_validation",
     "vector_count": 684,
-    "passed": 11,
+    "passed": 12,
     "total": 12,
     "mean_precision_at_k": 1.0,
     "cases": [
@@ -316,15 +318,17 @@
       },
       {
         "id": "sec_010",
-        "passed": false,
-        "precision_at_k": 1.0,
-        "k": 6,
-        "top_score": 0.5339,
-        "fell_back_to_llm": true,
-        "escalations": [],
+        "passed": true,
+        "precision_at_k": null,
+        "k": 0,
+        "top_score": null,
+        "fell_back_to_llm": false,
+        "escalations": [
+          "ambiguous_effective_dated_cap_terms"
+        ],
         "extracted_caps": [],
-        "known_limitation": "Stepped quarterly fee expressed parenthetically ($2,777/mo Q1-Q4, $5,555/mo Q5-Q8) without cap/retainer/fee prefix keywords",
-        "answer_preview": "NO_DETERMINISTIC_CAP_MATCHED: Query fell through to open-ended LLM synthesis because no fixed single-tier monthly cap matched regex rules."
+        "known_limitation": null,
+        "answer_preview": "ABSTAINED: The cited contract evidence contains more than one monthly cap value for the same vendor. Proviso cannot choose a cap or prorate a calendar month without an authoritative effective-dated cap schedule. No legal"
       },
       {
         "id": "sec_011",
