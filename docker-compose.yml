@@ -30,7 +30,7 @@ services:
       - IS_PERSISTENT=TRUE
       - ANONYMIZED_TELEMETRY=FALSE
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/heartbeat"]
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v2/heartbeat"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -42,7 +42,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: proviso-backend
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
     ports:
       - "8000:8000"
     depends_on:
@@ -57,7 +57,8 @@ services:
       - CHROMA_HOST=chromadb
       - CHROMA_PORT=8000
       - CHROMA_COLLECTION=vendor_contracts
-      - USE_LOCAL_CHROMA=${USE_LOCAL_CHROMA:-true}
+      - USE_LOCAL_CHROMA=${USE_LOCAL_CHROMA:-false}
+      - SEED_DEMO_ADMIN=${SEED_DEMO_ADMIN:-false}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3-flash-preview}
       - GEMINI_FALLBACK_MODEL=${GEMINI_FALLBACK_MODEL:-gemini-3.5-flash}
@@ -72,6 +73,7 @@ services:
       - ./backend:/app
       - ./data:/app/data
       - ./scripts:/app/scripts:ro
+      - hf_cache:/app/.cache/huggingface
     restart: unless-stopped
 
   # ── Streamlit Frontend ──────────────────────────────────────────────────────
@@ -89,11 +91,12 @@ services:
       - BACKEND_API_URL=http://backend:8000
     volumes:
       - ./frontend:/app
-      - ./data:/app/data:ro
     restart: unless-stopped
 
 volumes:
   pgdata:
     driver: local
   chromadata:
+    driver: local
+  hf_cache:
     driver: local

@@ -59,8 +59,11 @@ amendment/side letter is not in the indexed evidence.
 
 The Finance agent accepts a single allow-listed read-only SQL statement after
 AST validation. SQLite connections use `PRAGMA query_only`; the Docker profile
-configures a PostgreSQL read-only role. JWT protects query and feedback routes,
-and SlowAPI applies per-client request limits.
+configures a PostgreSQL read-only role and unprivileged `appuser` containers.
+JWT enforces `type=access` on protected `/query`, `/feedback`, and `/analytics/*`
+routes while rejecting `type=refresh` tokens, SlowAPI applies per-client rate
+limits on `/query` and `/auth/*`, and `/query` executes synchronous agent/vector
+calls off the ASGI event loop.
 
 These controls are prototype safeguards, not a production security
 certification. Proviso does not provide enterprise identity management,

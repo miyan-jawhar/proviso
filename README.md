@@ -9,6 +9,16 @@
 
 ---
 
+![Proviso Evidence-Gated Audit Walkthrough](docs/assets/proviso_walkthrough.gif)
+
+| Proof View (Average vs. Monthly Sum) | Live 3-Agent Risk Scorecard |
+| :---: | :---: |
+| ![Proof View](docs/assets/proof_view.png) | ![Risk Scorecard](docs/assets/proof_scorecard.png) |
+| **Safe Ambiguity Refusal (Chat)** | **Self-Service Upload & Audit Workbench** |
+| ![Safe Refusal](docs/assets/chat_refusal.png) | ![Upload Workbench](docs/assets/upload_workbench.png) |
+
+---
+
 ## Overview
 
 Proviso is a controlled validation prototype for an evidence-gated, multi-agent compliance workflow. It joins unstructured vendor contracts with structured invoice ledgers to detect policy breaches and surface auditable proof:
@@ -112,9 +122,9 @@ python evaluation/evaluate_real_contracts.py --with-chroma
 ```
 
 Latest recorded runs:
-- **All 50 generated vendor contracts in ChromaDB** (`evaluation/results/all-contracts-cap-20261213T154213Z.json`): **50/50 (100.0%)** exact single-cap extraction via `legal_agent`, **0** false `ambiguous_effective_dated_cap_terms` escalations.
-- **Unmodified SEC EDGAR Exhibit 10 corpus — 8 filings** (`evaluation/results/real-contracts-20261213T154443Z.json`): **7/8** strict single-cap accuracy (**5/6** cap recall, **0** false positives), **8/8** exact entity binding, **8/8** GDPR detection, **8/8** late-fee extraction, **11/12** live Chroma RAG cases (**mean Precision@k = 1.0** over 684 chunks), and **4/4** end-to-end 3-agent SEC cross-domain scorecards (`legal_agent -> finance_agent -> risk_synthesizer` over `real_contracts_ledger.db`, 0 LLM calls).
-- **Documented external failure modes:** Stepped parenthetical fee schedules (`Applife Digital Solutions Inc.`, `$8,333/quarter ($2,777/mo)` stepping to `$16,666/quarter ($5,555/mo)`) without cap/retainer/fee prefix keywords miss the deterministic cap regex and fall through to LLM synthesis; partial shorthand queries missing legal suffixes (`"Factor Bioscience"`) conservatively escalate `unrecognized_vendor_identifier` rather than fuzzy-binding.
+- **All 50 generated vendor contracts in ChromaDB** (`evaluation/results/all-contracts-cap-20261226T083416Z.json`): **50/50 (100.0%)** exact single-cap extraction via `legal_agent`, **0** false `ambiguous_effective_dated_cap_terms` escalations.
+- **Unmodified SEC EDGAR Exhibit 10 corpus — 8 filings** (`evaluation/results/real-contracts-20261226T083446Z.json`): **7/8** strict single-cap accuracy (**5/6** single-cap recall, **0** false positives), **8/8** exact entity binding, **8/8** GDPR detection, **8/8** late-fee extraction, **12/12** live Chroma RAG policy checks (**mean Precision@k = 1.0** over 684 chunks, including safe `ambiguous_effective_dated_cap_terms` conflict escalation across stepped quarterly schedules in `Applife Digital Solutions Inc.`), and **4/4** end-to-end 3-agent SEC scorecards (`legal_agent -> finance_agent -> risk_synthesizer` over `real_contracts_ledger.db`, 0 LLM calls).
+- **Documented boundaries:** Stepped multi-period schedules (`Applife Digital Solutions Inc.`, `$2,777/mo Q1-Q4 -> $5,555/mo Q5-Q8`) intentionally escalate `ambiguous_effective_dated_cap_terms` rather than choosing one tier silently; partial shorthand queries missing legal suffixes (`"Factor Bioscience"`) conservatively escalate `unrecognized_vendor_identifier`; Docker/PostgreSQL SQL queries (`DATE_TRUNC` / `EXTRACT`) are validated via `sqlglot` AST and rendered `docker compose config`, while live multi-container boot requires a running Docker daemon.
 
 > **Scope note:** The 8 SEC filings test extraction, retrieval precision, and 3-agent scorecard wiring against real filing language paired with synthetic held-out SEC ledger invoices; they remain an engineering validation sample rather than a production benchmark.
 
@@ -272,11 +282,11 @@ All anomalies below are injected by the data generators to establish known groun
 
 ## Security Controls
 
-- **JWT Authentication**: `PyJWT` tokens with Argon2 password hashing.
+- **JWT Authentication**: `PyJWT` tokens (`type=access` enforced on protected `/query`, `/feedback`, and `/analytics/*` routes; `type=refresh` restricted to `/auth/refresh`) with mandatory Argon2 password hashing (`pwdlib`).
 - **SQL Guardrails**: `sqlglot` parses single statements and permits only read-only `SELECT`/`UNION` ASTs over the `vendors` and `invoices` allow-list, backed by regex defense in depth.
-- **Database Isolation**: Finance queries execute via the PostgreSQL `readonly_agent` role in Docker or SQLite `PRAGMA query_only` locally.
-- **Input Sanitization & Rate Limiting**: Prompt/SQL injection checks and 30 requests/minute per IP via SlowAPI.
-- **Secret Injection**: `docker-compose.yml` requires explicit environment variables (`POSTGRES_PASSWORD`, `JWT_SECRET_KEY`) with no hardcoded production credentials.
+- **Database Isolation**: Finance and live analytics queries execute via the PostgreSQL `readonly_agent` role in Docker or SQLite `PRAGMA query_only` locally; dashboards read authenticated API routes rather than raw data volumes.
+- **Input Sanitization & Rate Limiting**: Prompt/SQL injection checks, non-blocking off-loop query execution, generic 500 error masking, and per-IP rate limiting on `/query` and `/auth/*` via SlowAPI.
+- **Secret Injection**: `docker-compose.yml` requires explicit environment variables (`POSTGRES_PASSWORD`, `JWT_SECRET_KEY`), runs non-root container users, disables demo-admin auto-seeding by default, and connects to the `chromadb` service over HTTP (`/api/v2/heartbeat`).
 
 These controls reduce risk for prototype validation; they are not a substitute for a production threat model, secret manager, or penetration test.
 
@@ -284,11 +294,12 @@ These controls reduce risk for prototype validation; they are not a substitute f
 
 ## Dashboard Pages
 
-1. **Chat**: Natural-language query interface with inline citations, SQL, and trace expanders.
-2. **Risk Dashboard**: Compliance heatmap, risk distribution, and GDPR gap overview.
-3. **Cost Analytics**: Spend trends, cap-vs-actual comparisons, and duplicate payment candidates.
-4. **XAI Explorer**: Agent topology, indexed contract browser, query history, and feedback.
-5. **Proof View**: Side-by-side average-invoice baseline vs. contract-valid monthly sum, plus an interactive **Live Agent Audit** panel that triggers the 3-agent pipeline and renders the resulting `RiskScorecard` inline.
+1. **Chat**: Natural-language query interface with inline citations, SQL, trace expanders, and `.md`/`.json` audit brief export.
+2. **Risk Dashboard**: Compliance heatmap, risk distribution, and GDPR gap overview backed by authenticated live SQL/contract queries.
+3. **Cost Analytics**: Live SQL spend trends, cap-vs-actual comparisons, and duplicate payment candidates.
+4. **XAI Explorer**: Agent topology, indexed contract browser, query history, and feedback analytics.
+5. **Proof View**: Side-by-side average-invoice baseline vs. contract-valid monthly sum, interactive **Live Agent Audit** (`RiskScorecard`), and downloadable exception memos.
+6. **Upload & Audit**: Self-service PDF/TXT contract ingestion (auto-parsing term dates and caps into ChromaDB), CSV invoice loading, and live 3-agent audit workbench.
 
 ---
 
@@ -336,19 +347,21 @@ These controls reduce risk for prototype validation; they are not a substitute f
 │   │   │   ├── legal_agent.py      # RAG compliance agent
 │   │   │   ├── finance_agent.py    # Text-to-SQL agent
 │   │   │   └── risk_synthesizer.py # Deterministic risk scorecard node
-│   │   ├── core/                   # Auth, DB, security, rate limiting
-│   │   ├── routes/                 # API endpoints
+│   │   ├── core/                   # Auth, DB, security, contract parser, rate limiting
+│   │   ├── routes/                 # API endpoints (auth, query, ingest, analytics, feedback)
 │   │   └── schemas/                # Pydantic v2 models
 │   ├── tests/                      # Unit & regression test suites
 │   └── Dockerfile
 └── frontend/                       # Streamlit application
     ├── UI.py
+    ├── api_client.py               # Authenticated API & audit-export helpers
     ├── pages/
     │   ├── 1_Chat.py
     │   ├── 2_Risk_Dashboard.py
     │   ├── 3_Cost_Analytics.py
     │   ├── 4_XAI_Explorer.py
-    │   └── 5_Proof_View.py
+    │   ├── 5_Proof_View.py
+    │   └── 6_Upload_Audit.py
     └── Dockerfile
 ```
 

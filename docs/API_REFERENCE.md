@@ -22,13 +22,17 @@ Returns access and refresh JWTs for an existing user.
 
 ### `POST /auth/refresh`
 
-Exchanges a refresh token for a new access/refresh pair.
+Exchanges a refresh token (`type=refresh`) for a new access/refresh pair. Refresh tokens are rejected as Bearer credentials on protected endpoints.
 
 ```json
 {"refresh_token":"<refresh-token>"}
 ```
 
-Use the access token on protected endpoints:
+Auth routes (`/auth/register`, `/auth/login`, `/auth/refresh`) are rate-limited (`AUTH_RATE_LIMIT_PER_MINUTE`, default `15/minute`). Use the access token (`type=access`) on protected endpoints:
+
+### `POST /auth/demo-session`
+
+Available strictly when `SEED_DEMO_ADMIN=true` (`403 Forbidden` otherwise). Issues a 15-minute `analyst` access token for local sandbox evaluation without embedding static passwords in client HTML.
 
 ```text
 Authorization: Bearer <access-token>
@@ -77,6 +81,20 @@ Protected endpoint that stores a 1–5 rating in SQLite.
 
 Returns the caller's feedback records. An administrator can view all records.
 The maximum limit is 500.
+
+## Self-Service Ingestion endpoints (protected)
+
+- `POST /contracts/ingest`: multipart PDF or TXT upload (`<= 10 MB`), parses term dates and monthly caps, splits into parent-child chunks, embeds into ChromaDB, and creates/resolves the vendor record in SQL.
+- `POST /invoices/upload`: multipart CSV upload (`vendor_name`, `invoice_date`, `amount_due`, `payment_status`) validating schema and dates before inserting into the SQL ledger.
+
+## Analytics endpoints (protected)
+
+All `/analytics/*` endpoints require a valid access token (`Authorization: Bearer <access-token>`) and read live SQL vendor/invoice records joined with contract metadata:
+
+- `GET /analytics/vendors`: per-vendor spend totals, invoice counts, overdue counts, and contract risk attributes.
+- `GET /analytics/compliance`: GDPR coverage and high-penalty contract counts.
+- `GET /analytics/anomalies`: flagged contracts (high penalties, missing GDPR, low monthly caps).
+- `GET /analytics/cost-overview`: live SQL totals, monthly status breakdown, vendor-month cap breaches, duplicate payment candidates, and recent invoice sample.
 
 ## System endpoints
 
