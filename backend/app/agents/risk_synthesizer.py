@@ -61,12 +61,14 @@ def create_risk_synthesizer_node(llm=None):
         # ── 2. Determine risk dimensions ───────────────────────────────────
         dimensions: list[dict[str, Any]] = []
 
-        # Cap compliance dimension
+        # Cap / spend compliance dimension
         if cap_breach:
             breach_months = cap_breach.get("breach_months", [])
             max_excess = cap_breach.get("max_excess_amount", 0) or 0
             monthly_cap = cap_breach.get("monthly_cap", 1) or 1
-            breach_ratio = max_excess / monthly_cap
+            breach_ratio = cap_breach.get("max_breach_ratio")
+            if not isinstance(breach_ratio, (int, float)) or breach_ratio == 0:
+                breach_ratio = max_excess / monthly_cap if breach_months else 0.0
 
             if breach_ratio > _BREACH_SEVERE_THRESHOLD:
                 cap_severity = "CRITICAL"
@@ -79,13 +81,27 @@ def create_risk_synthesizer_node(llm=None):
 
             currency = cap_breach.get("currency", "")
             curr_prefix = f"{currency} " if currency else ""
+            ob_type = cap_breach.get("obligation_type", "hard_cap")
+            modifiers = cap_breach.get("contract_modifiers") or {}
+            dim_name = (
+                "Retainer / Fee Variance (Modifiers Present)"
+                if ob_type in {"fixed_retainer", "fixed_installment"} and modifiers
+                else "Cap Compliance"
+            )
+            mod_note = (
+                f" [Obligation: {ob_type}; modifiers={list(modifiers.keys())}]"
+                if modifiers
+                else ""
+            )
             dimensions.append({
-                "dimension": "Cap Compliance",
+                "dimension": dim_name,
                 "severity": cap_severity,
+                "obligation_type": ob_type,
+                "contract_modifiers": modifiers,
                 "finding": (
-                    f"{len(breach_months)} month(s) exceed the contractual cap; "
-                    f"largest excess is {curr_prefix}{max_excess:,.0f} ({breach_ratio:.1%} over cap)."
-                ) if breach_months else "No cap breaches detected in contract-valid period.",
+                    f"{len(breach_months)} month(s) exceed the contractual baseline; "
+                    f"largest excess is {curr_prefix}{max_excess:,.0f} ({breach_ratio:.1%} over limit).{mod_note}"
+                ) if breach_months else f"No cap breaches detected in contract-valid period.{mod_note}",
                 "evidence_type": "deterministic_sql",
                 "citations": [s.get("filename") for s in cited_sources if s.get("filename")],
             })
@@ -269,11 +285,17 @@ def _build_recommended_actions(
         severity = dim.get("severity", "")
         dimension = dim.get("dimension", "")
         if severity in ("CRITICAL", "HIGH"):
-            if "Cap" in dimension:
-                actions.append(
-                    "URGENT: Engage vendor for overpayment recovery; "
-                    "escalate to Finance and Legal for contract remediation."
-                )
+            if "Cap" in dimension or "Retainer" in dimension:
+                if "Modifiers Present" in dimension:
+                    actions.append(
+                        "REVIEW MODIFIERS: Confirm whether overage aligns with documented contract terms "
+                        "(overtime hours, milestone bonuses, deposits, or reimbursable expenses) before recovery."
+                    )
+                else:
+                    actions.append(
+                        "URGENT: Engage vendor for overpayment recovery; "
+                        "escalate to Finance and Legal for contract remediation."
+                    )
             elif "GDPR" in dimension:
                 actions.append(
                     "URGENT: Require vendor to provide or execute a Data Processing Agreement "

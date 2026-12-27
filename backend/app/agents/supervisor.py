@@ -13,6 +13,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from app.agents.llm_utils import response_text
 from app.agents.review import build_review_escalation
 from app.agents.state import AgentState
+from app.core.entity_matching import is_monthly_cap_question
 
 SUPERVISOR_SYSTEM_PROMPT = """You are an Enterprise Operations Supervisor AI for a global corporation.
 Your role is to analyze incoming queries and route them to the appropriate specialist agent.
@@ -360,7 +361,9 @@ def _needs_scope_clarification(query: str) -> bool:
 
 def _is_contract_cap_overpayment_question(query: str) -> bool:
     normalized = query.lower()
-    mentions_contract = bool(re.search(r"\b(contract|agreement|billing\s+cap|monthly\s+cap|cap)\b", normalized))
+    mentions_contract = is_monthly_cap_question(query) or bool(
+        re.search(r"\b(contract|agreement|amendment)\b", normalized)
+    )
     mentions_finance = bool(re.search(
         r"\b(overpay(?:ing|ment)?|payments?|invoices?|spend|cost|billing|ledger)\b",
         normalized,
@@ -423,8 +426,8 @@ def _requires_authoritative_document(query: str) -> bool:
 
 def _is_contract_evidence_question(query: str) -> bool:
     """Identify questions whose first evidence source must be the contract corpus."""
-    return bool(re.search(
-        r"\b(contract|agreement|gdpr|data[-\s]?protection|termination|"
+    return is_monthly_cap_question(query) or bool(re.search(
+        r"\b(contract|agreement|amendment|gdpr|data[-\s]?protection|termination|"
         r"penalty|late[-\s]?fee|vendor\s+obligation)\b",
         query,
         re.IGNORECASE,

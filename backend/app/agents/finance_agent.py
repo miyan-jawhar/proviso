@@ -15,10 +15,12 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.pool import NullPool
 
-from app.agents.legal_agent import _vendor_name_profile
 from app.agents.llm_utils import response_text
 from app.agents.review import build_review_escalation
 from app.agents.state import AgentState
+from app.core.contract_parser import has_unresolved_cap_conflict, is_mid_month_boundary
+from app.core.entity_matching import is_monthly_cap_question as _is_monthly_cap_question
+from app.core.entity_matching import vendor_name_profile as _vendor_name_profile
 from app.core.security import SQLValidationError, validate_sql_query
 
 # Blocked SQL keywords (case-insensitive)
@@ -130,7 +132,7 @@ def create_finance_node(llm, db_url: str):
                     "comparing ledger activity."
                 ),
             )
-        if cap_question and _has_conflicting_monthly_cap_values(contract_cap_terms):
+        if cap_question and _has_conflicting_monthly_cap_values(contract_cap_terms, query=query):
             return _review_response(
                 state,
                 reason=(
@@ -164,6 +166,7 @@ def create_finance_node(llm, db_url: str):
                 db=db,
                 dialect=db.dialect,
                 contract_cap_terms=contract_cap_terms,
+                engine=engine,
             )
 
         # Standard audit metrics are deterministic read-only calculations.
@@ -311,6 +314,43 @@ def create_finance_node(llm, db_url: str):
     return finance_node
 
 
+def _has_mid_month_invoice_split(engine, cap_term: dict) -> str | None:
+    """Return YYYY-MM if any invoice falls inside a calendar month split by stepped tiers."""
+    tiers = cap_term.get("tiers") or []
+    if len(tiers) <= 1 or engine is None:
+        return None
+    vendor_name = cap_term["vendor_name"]
+    split_months: set[str] = set()
+    eff = cap_term["effective_date"]
+    exp = cap_term["expiry_date"]
+    for idx in range(len(tiers) - 1):
+        prev_end = tiers[idx][3]
+        next_start = tiers[idx + 1][2]
+        if is_mid_month_boundary(prev_end, is_start=False, contract_end=exp):
+            split_months.add(prev_end[:7])
+        if is_mid_month_boundary(next_start, is_start=True, contract_start=eff):
+            split_months.add(next_start[:7])
+    if not split_months:
+        return None
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT DISTINCT i.invoice_date "
+                    "FROM invoices AS i JOIN vendors AS v ON v.vendor_id = i.vendor_id "
+                    "WHERE v.vendor_name = :vendor_name AND i.invoice_date BETWEEN :eff AND :exp"
+                ),
+                {"vendor_name": vendor_name, "eff": eff, "exp": exp},
+            ).fetchall()
+        for row in rows:
+            ym = str(row[0])[:7]
+            if ym in split_months:
+                return ym
+    except Exception:
+        return None
+    return None
+
+
 def _monthly_cap_response(
     *,
     state: AgentState,
@@ -318,10 +358,25 @@ def _monthly_cap_response(
     db: SQLDatabase,
     dialect: str,
     contract_cap_terms: list[dict],
+    engine=None,
 ) -> dict:
     """Execute a cited contract-cap calculation without model-generated SQL."""
     try:
         sql_query, cap_term = _build_monthly_cap_sql(contract_cap_terms, dialect)
+        split_month = _has_mid_month_invoice_split(engine, cap_term)
+        if split_month:
+            return _review_response(
+                state,
+                reason=(
+                    f"Invoices exist in {split_month}, where the stepped schedule changes caps mid-month. "
+                    "Proviso cannot prorate a split month without an approved allocation policy."
+                ),
+                attempted_queries=[],
+                reason_code="ambiguous_effective_dated_cap_terms",
+                recommended_action=(
+                    "Supply an approved month-splitting or daily proration policy for mid-month cap transitions."
+                ),
+            )
         validate_sql_query(sql_query, dialect=dialect)
         results = db.run(sql_query)
     except (SQLValidationError, ValueError, Exception) as exc:
@@ -543,26 +598,9 @@ def _standard_metric_response(
 
 
 def _build_monthly_cap_sql(contract_cap_terms: list[dict], dialect: str) -> tuple[str, dict]:
-    unique_terms = {
-        (
-            term.get("vendor_name"),
-            term.get("monthly_cap_amount") or term.get("monthly_cap_inr"),
-            term.get("currency", "INR"),
-            term.get("effective_date"),
-            term.get("expiry_date"),
-        )
-        for term in contract_cap_terms
-    }
-    if len(unique_terms) != 1:
-        raise ValueError("Monthly cap evidence is ambiguous across contract terms.")
+    if not contract_cap_terms:
+        raise ValueError("No contract cap terms supplied.")
 
-    vendor_name, monthly_cap, currency, effective_date, expiry_date = unique_terms.pop()
-    if not isinstance(vendor_name, str) or not isinstance(monthly_cap, (int, float)):
-        raise ValueError("Monthly cap evidence lacks a vendor name or numeric cap.")
-    if not _is_iso_date(effective_date) or not _is_iso_date(expiry_date):
-        raise ValueError("Monthly cap evidence lacks valid effective and expiry dates.")
-
-    cap = int(monthly_cap)
     if dialect == "sqlite":
         month_expression = "strftime('%Y-%m', i.invoice_date)"
     elif dialect in {"postgresql", "postgres"}:
@@ -570,26 +608,103 @@ def _build_monthly_cap_sql(contract_cap_terms: list[dict], dialect: str) -> tupl
     else:
         raise ValueError(f"Unsupported database dialect for monthly-cap calculation: {dialect}")
 
+    vendor_names = {term.get("vendor_name") for term in contract_cap_terms}
+    if len(vendor_names) != 1:
+        raise ValueError("Monthly cap evidence spans multiple vendors.")
+    vendor_name = next(iter(vendor_names))
+    if not isinstance(vendor_name, str):
+        raise ValueError("Monthly cap evidence lacks a vendor name.")
     vendor_sql = vendor_name.replace("'", "''")
-    return (
-        f"SELECT v.vendor_name, {month_expression} AS invoice_month, "
-        f"SUM(i.amount_due) AS monthly_invoiced, {cap} AS monthly_cap, "
-        f"SUM(i.amount_due) - {cap} AS excess "
-        "FROM invoices AS i "
-        "JOIN vendors AS v ON v.vendor_id = i.vendor_id "
-        f"WHERE v.vendor_name = '{vendor_sql}' "
-        f"AND i.invoice_date BETWEEN '{effective_date}' AND '{expiry_date}' "
-        f"GROUP BY v.vendor_name, {month_expression} "
-        f"HAVING SUM(i.amount_due) > {cap} "
-        "ORDER BY invoice_month",
-        {
+
+    first = contract_cap_terms[0]
+    currency = first.get("currency", "INR")
+    obligation_type = first.get("obligation_type", "hard_cap")
+    contract_modifiers = first.get("contract_modifiers") or {}
+
+    unique_amounts = {
+        int(t.get("monthly_cap_amount") or t.get("monthly_cap_inr"))
+        for t in contract_cap_terms
+        if isinstance(t.get("monthly_cap_amount") or t.get("monthly_cap_inr"), (int, float))
+    }
+    if not unique_amounts:
+        raise ValueError("Monthly cap evidence lacks a numeric cap.")
+
+    if len(unique_amounts) == 1:
+        cap = unique_amounts.pop()
+        eff_dates = {t.get("effective_date") for t in contract_cap_terms if t.get("effective_date")}
+        exp_dates = {t.get("expiry_date") for t in contract_cap_terms if t.get("expiry_date")}
+        effective_date = next(iter(eff_dates)) if len(eff_dates) == 1 else None
+        expiry_date = next(iter(exp_dates)) if len(exp_dates) == 1 else None
+        if not _is_iso_date(effective_date) or not _is_iso_date(expiry_date):
+            raise ValueError("Monthly cap evidence lacks valid effective and expiry dates.")
+        sql = (
+            f"SELECT v.vendor_name, {month_expression} AS invoice_month, "
+            f"SUM(i.amount_due) AS monthly_invoiced, {cap} AS monthly_cap, "
+            f"SUM(i.amount_due) - {cap} AS excess "
+            "FROM invoices AS i "
+            "JOIN vendors AS v ON v.vendor_id = i.vendor_id "
+            f"WHERE v.vendor_name = '{vendor_sql}' "
+            f"AND i.invoice_date BETWEEN '{effective_date}' AND '{expiry_date}' "
+            f"GROUP BY v.vendor_name, {month_expression} "
+            f"HAVING SUM(i.amount_due) > {cap} "
+            "ORDER BY invoice_month"
+        )
+        return sql, {
             "vendor_name": vendor_name,
             "monthly_cap_inr": cap,
             "currency": currency,
+            "obligation_type": obligation_type,
+            "contract_modifiers": contract_modifiers,
             "effective_date": effective_date,
             "expiry_date": expiry_date,
-        },
+            "tiers": [(vendor_name, cap, effective_date, expiry_date)],
+        }
+
+    if has_unresolved_cap_conflict(contract_cap_terms):
+        raise ValueError("Monthly cap evidence is ambiguous across contract terms.")
+
+    tiers_dict: dict[tuple[str, str], int] = {}
+    for term in contract_cap_terms:
+        amt = int(term.get("monthly_cap_amount") or term.get("monthly_cap_inr"))
+        ps = str(term.get("period_start"))
+        pe = str(term.get("period_end"))
+        tiers_dict[(ps, pe)] = amt
+
+    sorted_tiers = sorted(
+        [(vendor_name, amt, ps, pe) for (ps, pe), amt in tiers_dict.items()],
+        key=lambda item: (item[2], item[3]),
     )
+    overall_eff = sorted_tiers[0][2]
+    overall_exp = max(item[3] for item in sorted_tiers)
+    when_clauses = " ".join(
+        f"WHEN i.invoice_date BETWEEN '{ps}' AND '{pe}' THEN {amt}"
+        for _v, amt, ps, pe in sorted_tiers
+    )
+    default_cap = sorted_tiers[-1][1]
+    case_expr = f"CASE {when_clauses} ELSE {default_cap} END"
+
+    sql = (
+        f"SELECT v.vendor_name, {month_expression} AS invoice_month, "
+        f"SUM(i.amount_due) AS monthly_invoiced, MAX({case_expr}) AS monthly_cap, "
+        f"SUM(i.amount_due) - MAX({case_expr}) AS excess "
+        "FROM invoices AS i "
+        "JOIN vendors AS v ON v.vendor_id = i.vendor_id "
+        f"WHERE v.vendor_name = '{vendor_sql}' "
+        f"AND i.invoice_date BETWEEN '{overall_eff}' AND '{overall_exp}' "
+        f"GROUP BY v.vendor_name, {month_expression} "
+        f"HAVING SUM(i.amount_due) > MAX({case_expr}) "
+        "ORDER BY invoice_month"
+    )
+    return sql, {
+        "vendor_name": vendor_name,
+        "monthly_cap_inr": default_cap,
+        "currency": currency,
+        "obligation_type": "stepped_schedule",
+        "contract_modifiers": contract_modifiers,
+        "effective_date": overall_eff,
+        "expiry_date": overall_exp,
+        "tiers": sorted_tiers,
+    }
 
 
 def _format_monthly_cap_analysis(results, cap_term: dict) -> tuple[str, dict]:
@@ -603,34 +718,53 @@ def _format_monthly_cap_analysis(results, cap_term: dict) -> tuple[str, dict]:
     vendor_name = cap_term["vendor_name"]
     cap = cap_term["monthly_cap_inr"]
     currency = cap_term.get("currency", "INR")
+    obligation_type = cap_term.get("obligation_type", "hard_cap")
+    contract_modifiers = cap_term.get("contract_modifiers") or {}
 
     breach_months = [str(row[1]) for row in rows_list if len(row) >= 5]
     excesses = [float(row[4]) for row in rows_list if len(row) >= 5]
+    row_caps = [float(row[3]) for row in rows_list if len(row) >= 5]
     max_excess = round(max(excesses), 2) if excesses else 0.0
     total_excess = round(sum(excesses), 2) if excesses else 0.0
+    max_ratio = round(
+        max((float(row[4]) / float(row[3])) for row in rows_list if len(row) >= 5 and float(row[3]) > 0),
+        4,
+    ) if rows_list else 0.0
+    worst_row_cap = row_caps[excesses.index(max(excesses))] if excesses else cap
 
     cap_breach_result = {
         "vendor_name": vendor_name,
-        "monthly_cap": cap,
+        "monthly_cap": worst_row_cap,
         "currency": currency,
+        "obligation_type": obligation_type,
+        "contract_modifiers": contract_modifiers,
         "breach_months": breach_months,
         "max_excess_amount": max_excess,
         "total_excess_amount": total_excess,
+        "max_breach_ratio": max_ratio,
     }
 
     if breach_count:
         conclusion = (
             f"BREACH: {breach_count} calendar month(s) exceeded the cited monthly cap."
+            if obligation_type in {"hard_cap", "stepped_schedule"}
+            else f"VARIANCE ({obligation_type}): {breach_count} calendar month(s) exceeded the scheduled base fee; verify contract modifiers."
         )
         risk_level = "HIGH"
     else:
         conclusion = "NO BREACH FOUND: no calendar-month aggregate exceeded the cited cap."
         risk_level = "LOW"
 
+    cap_label = (
+        f"Stepped schedule ({' ; '.join(f'{currency} {amt:,} [{ps}..{pe}]' for _, amt, ps, pe in cap_term['tiers'])})"
+        if len(cap_term.get("tiers") or []) > 1
+        else f"{currency} {cap:,}"
+    )
+
     analysis = (
         "FINDINGS:\n"
         f"- Vendor: {vendor_name}\n"
-        f"- Cited monthly cap: {currency} {cap:,}\n"
+        f"- Cited monthly limit / rate ({obligation_type}): {cap_label}\n"
         f"- Contract term evaluated: {cap_term['effective_date']} to {cap_term['expiry_date']}\n"
         f"- {conclusion}\n"
         f"- Read-only monthly aggregation result: {results}\n"
@@ -672,15 +806,6 @@ def _extract_query(messages: list[dict]) -> str:
     return ""
 
 
-def _is_monthly_cap_question(query: str) -> bool:
-    """Identify questions that need the monthly contract-cap calculation policy."""
-    return bool(re.search(
-        r"\b(monthly\s+)?cap\b|\boverpay(?:ment|ing)?\b|\bbilling\s+limit\b|\bmaximum\s+allowed\b",
-        query,
-        re.IGNORECASE,
-    ))
-
-
 def _select_query_cap_terms(contract_cap_terms: list[dict], query: str) -> list[dict]:
     """Avoid applying a cap retrieved for a different vendor to this query."""
     if not contract_cap_terms:
@@ -693,19 +818,29 @@ def _select_query_cap_terms(contract_cap_terms: list[dict], query: str) -> list[
     ]
     if matching_terms:
         return matching_terms
+
+    from app.core.entity_matching import vendor_name_candidates
+
+    cand_profiles = [
+        _vendor_name_profile(c)
+        for c in vendor_name_candidates(query)
+        if _vendor_name_profile(c)[0]
+    ]
+    profile_matches = [
+        term
+        for term in contract_cap_terms
+        if _vendor_name_profile(str(term.get("vendor_name", ""))) in cand_profiles
+    ]
+    if profile_matches:
+        return profile_matches
+
     vendor_names = {term.get("vendor_name") for term in contract_cap_terms}
     return contract_cap_terms if len(vendor_names) == 1 else []
 
 
-def _has_conflicting_monthly_cap_values(contract_cap_terms: list[dict]) -> bool:
-    """Guard against silently choosing one value from an amended cap schedule."""
-    caps_by_vendor: dict[str, set[int]] = {}
-    for term in contract_cap_terms:
-        vendor_name = str(term.get("vendor_name", "Unknown"))
-        cap = term.get("monthly_cap_inr")
-        if isinstance(cap, (int, float)):
-            caps_by_vendor.setdefault(vendor_name, set()).add(int(cap))
-    return any(len(caps) > 1 for caps in caps_by_vendor.values())
+def _has_conflicting_monthly_cap_values(contract_cap_terms: list[dict], query: str = "") -> bool:
+    """Guard against selecting a cap from unresolved or mid-month conflicting terms."""
+    return has_unresolved_cap_conflict(contract_cap_terms, query=query)
 
 
 def _is_monthly_cap_sql(sql_query: str, contract_cap_terms: list[dict]) -> bool:

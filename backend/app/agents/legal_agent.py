@@ -15,9 +15,30 @@ from app.agents.review import build_review_escalation
 from app.agents.state import AgentState
 from app.core.contract_parser import (
     MONTHLY_CAP_PATTERN,
+    classify_cap_clause,
     extract_cap_amount,
     extract_cap_currency,
+    extract_cap_period_bounds,
     extract_contract_dates,
+    extract_contract_modifiers,
+    extract_gdpr_flag,
+    extract_late_fee_pct,
+    has_unresolved_cap_conflict,
+)
+from app.core.entity_matching import (
+    is_monthly_cap_question as _is_monthly_cap_question,
+)
+from app.core.entity_matching import (
+    match_vendor_from_inventory as _match_vendor_from_inventory,
+)
+from app.core.entity_matching import (
+    unmatched_reference_from_inventory as _unmatched_reference_from_inventory,
+)
+from app.core.entity_matching import (
+    vendor_name_candidates as _vendor_name_candidates,
+)
+from app.core.entity_matching import (
+    vendor_name_profile as _vendor_name_profile,
 )
 
 # Re-export aliases preserved for callers and unit tests
@@ -68,11 +89,28 @@ def create_legal_node(llm, vectorstore, min_relevance_score: float = 0.40):
                 recommended_action="Provide the vendor, contract, and compliance question to review.",
             )
 
-        # The indexed contract corpus cannot establish whether an external
-        # amendment, side letter, draft, or waiver is the authoritative term.
-        # Treat those claims as an evidence gap instead of letting a retrieved
-        # base contract silently override them.
-        if _has_unverified_material_document_claim(query):
+        # Always inspect indexed vendor inventory first so explicit entities bind
+        # even when queries use lowercase or reference an indexed amendment.
+        vendor_names, vendor_id_map = _load_vendor_inventory(vectorstore)
+        matched_vendor = (
+            _match_vendor_from_inventory(vendor_names, query, vendor_id_map=vendor_id_map)
+            if vendor_names is not None
+            else None
+        )
+        unmatched_vendor = (
+            _unmatched_reference_from_inventory(vendor_names, query, matched_vendor)
+            if vendor_names
+            else None
+        )
+
+        # Unverified external claims (email, draft, side letter, waiver) or
+        # explicit assertions that an amendment is missing/not uploaded cannot
+        # be settled by RAG. However, queries referencing an *amendment* that
+        # IS indexed for the bound vendor should retrieve and audit it normally.
+        if _has_unverified_material_document_claim(
+            query,
+            has_indexed_amendment=_vendor_has_indexed_amendment(vectorstore, matched_vendor),
+        ):
             return _abstain_response(
                 state,
                 reason=(
@@ -86,21 +124,6 @@ def create_legal_node(llm, vectorstore, min_relevance_score: float = 0.40):
                 ),
             )
 
-        # A fully named vendor is a deterministic scope constraint, not an LLM
-        # inference. Inspect indexed vendor names once and bind exact matches to
-        # Chroma metadata before semantic retrieval so generic words such as
-        # "overpaying" cannot displace the requested vendor's contract.
-        vendor_names, vendor_id_map = _load_vendor_inventory(vectorstore)
-        matched_vendor = (
-            _match_vendor_from_inventory(vendor_names, query, vendor_id_map=vendor_id_map)
-            if vendor_names is not None
-            else None
-        )
-        unmatched_vendor = (
-            _unmatched_reference_from_inventory(vendor_names, query, matched_vendor)
-            if vendor_names
-            else None
-        )
         retrieval_query, search_kwargs = _build_retrieval_plan(
             vectorstore, query, matched_vendor=matched_vendor
         )
@@ -188,17 +211,35 @@ def create_legal_node(llm, vectorstore, min_relevance_score: float = 0.40):
             )
 
         contract_cap_terms = _extract_contract_cap_terms(scored_results)
-        if matched_vendor and any(
-            not term.get("effective_date") or not term.get("expiry_date")
-            for term in contract_cap_terms
-        ):
-            full_vendor_text = _vendor_contract_text(vectorstore, matched_vendor)
-            if full_vendor_text:
-                full_eff, full_exp = extract_contract_dates(full_vendor_text)
-                for term in contract_cap_terms:
-                    term["effective_date"] = term.get("effective_date") or full_eff
-                    term["expiry_date"] = term.get("expiry_date") or full_exp
-        if _is_monthly_cap_question(query) and _has_conflicting_monthly_cap_values(contract_cap_terms):
+        full_vendor_text = _vendor_contract_text(vectorstore, matched_vendor) if matched_vendor else ""
+        if matched_vendor and contract_cap_terms:
+            modifiers = extract_contract_modifiers(full_vendor_text) if full_vendor_text else {}
+            full_eff, full_exp = (
+                extract_contract_dates(full_vendor_text)
+                if full_vendor_text and any(
+                    not term.get("effective_date") or not term.get("expiry_date")
+                    for term in contract_cap_terms
+                )
+                else (None, None)
+            )
+            for term in contract_cap_terms:
+                term["effective_date"] = term.get("effective_date") or full_eff
+                term["expiry_date"] = term.get("expiry_date") or full_exp
+                if modifiers:
+                    term["contract_modifiers"] = modifiers
+                if full_vendor_text and term.get("obligation_type") == "stepped_schedule" and (
+                    not term.get("period_start") or not term.get("period_end")
+                ):
+                    for m in MONTHLY_CAP_PATTERN.finditer(full_vendor_text):
+                        if extract_cap_amount(m) == term.get("monthly_cap_amount"):
+                            ps, pe = extract_cap_period_bounds(
+                                full_vendor_text, m.start(), m.end(),
+                                term.get("effective_date"), term.get("expiry_date"),
+                            )
+                            if ps and pe:
+                                term["period_start"], term["period_end"] = ps, pe
+                                break
+        if _is_monthly_cap_question(query) and _has_conflicting_monthly_cap_values(contract_cap_terms, query=query):
             return _abstain_response(
                 state,
                 reason=(
@@ -289,17 +330,52 @@ def _extract_query(messages: list[dict]) -> str:
     return ""
 
 
-def _has_unverified_material_document_claim(query: str) -> bool:
-    """Return true for terms that require an authoritative source outside RAG."""
-    document_signal = (
-        r"\b(amended|amendment|side\s+letter|waiver|draft|email|"
-        r"change\s+order|verbal\s+agreement)\b"
-    )
+def _has_unverified_material_document_claim(
+    query: str, *, has_indexed_amendment: bool = False
+) -> bool:
+    """Return true for external document claims absent from Chroma."""
     material_decision = (
         r"\b(cap|compliance|compliant|overpay|exceed|invoice|payment|"
-        r"obligation|gdpr|termination|penalty|term)\b"
+        r"obligation|gdpr|termination|penalty|term|adjustments?|fees?)\b"
     )
-    return bool(re.search(document_signal, query, re.IGNORECASE) and re.search(material_decision, query, re.IGNORECASE))
+    if not re.search(material_decision, query, re.IGNORECASE):
+        return False
+
+    always_unindexed_signal = (
+        r"\b(draft|email|side\s+letter|waiver|change\s+order|verbal\s+agreement|"
+        r"not\s+(?:been\s+)?uploaded|unindexed)\b"
+    )
+    if re.search(always_unindexed_signal, query, re.IGNORECASE):
+        return True
+
+    if re.search(r"\b(amended|amendment)\b", query, re.IGNORECASE):
+        return not has_indexed_amendment
+
+    return False
+
+
+def _vendor_has_indexed_amendment(vectorstore, matched_vendor: str | None) -> bool:
+    """Check whether Chroma holds an indexed amendment document for the bound vendor."""
+    if not matched_vendor:
+        return False
+    try:
+        stored = vectorstore.get(
+            where={"vendor_name": matched_vendor},
+            include=["metadatas", "documents"],
+        )
+    except Exception:
+        return False
+    for meta in stored.get("metadatas", []) or []:
+        if not isinstance(meta, dict):
+            continue
+        fname = str(meta.get("filename", "")).lower()
+        ctype = str(meta.get("contract_type", "")).lower()
+        if "amendment" in fname or ctype == "amendment":
+            return True
+    for doc in (stored.get("documents", []) or [])[:3]:
+        if isinstance(doc, str) and re.search(r"\bAMENDMENT\s+TO\b", doc[:300]):
+            return True
+    return False
 
 
 _VENDOR_INVENTORY_CACHE: dict[int, tuple[int, set[str], dict[str, str]]] = {}
@@ -353,80 +429,12 @@ def _load_vendor_names(vectorstore) -> set[str] | None:
     return names
 
 
-def _match_vendor_from_inventory(
-    vendor_names: set[str],
-    query: str,
-    *,
-    vendor_id_map: dict[str, str] | None = None,
-) -> str | None:
-    """Return an exact normalized legal vendor name from an explicit name span or ID."""
-    if not vendor_names:
-        return None
-    if vendor_id_map:
-        id_match = re.search(r"\bvendor\s+(?:with\s+)?id\s*#?\s*(\d+)\b", query, re.IGNORECASE)
-        if id_match:
-            resolved = vendor_id_map.get(id_match.group(1))
-            if resolved in vendor_names:
-                return resolved
-
-    vendor_profiles = {
-        vendor_name: _vendor_name_profile(vendor_name)
-        for vendor_name in vendor_names
-    }
-    matches: set[str] = set()
-    for candidate in _vendor_name_candidates(query):
-        candidate_profile = _vendor_name_profile(candidate)
-        if not candidate_profile[0]:
-            continue
-        for vendor_name, vendor_profile in vendor_profiles.items():
-            if candidate_profile == vendor_profile:
-                matches.add(vendor_name)
-
-    return next(iter(matches)) if len(matches) == 1 else None
-
-
-_IGNORED_NON_VENDOR_TOKENS = {
-    "GDPR", "SQL", "INR", "USD", "GBP", "EUR", "AUD", "CAD", "CHF",
-    "SLA", "DPA", "MSA", "SOW", "NDA", "LOI", "PDF", "AI", "LLM", "XAI",
-    "Q1", "Q2", "Q3", "Q4", "ID",
-}
-_DOCUMENT_REF_PATTERN = re.compile(
-    r"^(?:id|article|section|clause|page|exhibit|schedule|table|appendix)\s*#?[a-z0-9.]+$",
-    re.IGNORECASE,
-)
-
-
-def _unmatched_reference_from_inventory(
-    vendor_names: set[str], query: str, matched_vendor: str | None
-) -> str | None:
-    if not vendor_names or matched_vendor:
-        return None
-    id_match = re.search(r"\bvendor\s+(?:with\s+)?id\s*#?\s*(\d+)\b", query, re.IGNORECASE)
-    if id_match:
-        return f"Vendor ID {id_match.group(1)}"
-    for candidate in _vendor_name_candidates(query):
-        upper = candidate.upper()
-        if upper in _IGNORED_NON_VENDOR_TOKENS or _DOCUMENT_REF_PATTERN.fullmatch(candidate):
-            continue
-        if _vendor_name_profile(candidate)[0]:
-            return candidate
-    return None
-
-
 def _matched_vendor_name(vectorstore, query: str) -> str | None:
-    """Return an exact normalized legal vendor name from an explicit name span.
-
-    The previous token-subset matcher could bind ``Doyle Limited`` to
-    ``Doyle Ltd`` or ``Davis and Sons India`` to ``Davis and Sons`` because it
-    looked across the whole query.  Entity names need a stricter boundary than
-    generic query words: punctuation and ``&``/``and`` normalize, but an added
-    legal suffix, DBA, subsidiary, or other material name token must be backed
-    by an approved alias mapping instead of semantic retrieval.
-    """
-    vendor_names = _load_vendor_names(vectorstore)
+    """Return an exact normalized legal vendor name from an explicit name span."""
+    vendor_names, vendor_id_map = _load_vendor_inventory(vectorstore)
     if vendor_names is None:
         return None
-    return _match_vendor_from_inventory(vendor_names, query)
+    return _match_vendor_from_inventory(vendor_names, query, vendor_id_map=vendor_id_map)
 
 
 def _build_retrieval_plan(
@@ -477,16 +485,7 @@ def _add_vendor_cap_evidence(
 
 
 def _unmatched_vendor_reference(vectorstore, query: str) -> str | None:
-    """Return an obvious named vendor reference that is absent from the corpus.
-
-    Semantic similarity cannot establish that a question about *Atlas Strategic
-    Partners* is evidence about a different, similar-looking vendor contract.
-    This is deliberately a narrow, deterministic entity gate rather than a
-    general-purpose NER model: it recognizes common contract-review phrasings
-    and requires an exact unambiguous metadata match before legal analysis.
-    """
-    # Do not claim entity validation when the metadata inventory itself is
-    # unavailable. The regular retrieval-confidence path handles that case.
+    """Return an obvious named vendor reference that is absent from the corpus."""
     vendor_names = _load_vendor_names(vectorstore)
     if not vendor_names:
         return None
@@ -494,66 +493,37 @@ def _unmatched_vendor_reference(vectorstore, query: str) -> str | None:
     return _unmatched_reference_from_inventory(vendor_names, query, matched_vendor)
 
 
-_NAME_SPAN_PATTERN = re.compile(
-    r"\b[A-Z][A-Za-z0-9&.'-]*(?:\s*,?\s+(?:[A-Z][A-Za-z0-9&.'-]*|and|&))*"
-)
-_QUERY_PREFIXES = {
-    "are", "assess", "audit", "check", "compare", "does", "find", "have",
-    "is", "review", "show", "what",
-}
-_NAME_CONNECTORS = {"and", "the"}
-_LEGAL_DESIGNATORS = {
-    "ag", "bv", "co", "company", "corp", "corporation", "gmbh", "group",
-    "inc", "incorporated", "limited", "llc", "llp", "lp", "ltd", "plc",
-    "private", "pvt", "sa",
-}
-
-
-def _vendor_name_candidates(query: str) -> list[str]:
-    """Extract capitalized, user-supplied name spans without doing NER by LLM."""
-    candidates: list[str] = []
-    seen: set[str] = set()
-    for match in _NAME_SPAN_PATTERN.finditer(query):
-        candidate = re.sub(r"(?i)'s\b", "", match.group(0)).strip(" ,.")
-        tokens = re.findall(r"[A-Za-z0-9]+", candidate)
-        while tokens and tokens[0].lower() in _QUERY_PREFIXES:
-            tokens.pop(0)
-        if not tokens:
-            continue
-        normalized = " ".join(tokens)
-        if normalized.lower() not in seen:
-            candidates.append(normalized)
-            seen.add(normalized.lower())
-    return candidates
-
-
-def _vendor_name_profile(text: str) -> tuple[frozenset[str], frozenset[str]]:
-    """Normalize harmless punctuation but preserve legal-entity distinctions."""
-    tokens = set(re.findall(r"[a-z0-9]+", text.lower()))
-    legal_designators = frozenset(tokens & _LEGAL_DESIGNATORS)
-    base_tokens = frozenset(tokens - _NAME_CONNECTORS - _LEGAL_DESIGNATORS)
-    return base_tokens, legal_designators
-
-
-def _is_monthly_cap_question(query: str) -> bool:
-    return bool(re.search(
-        r"\b(monthly\s+)?cap\b|\boverpay(?:ment|ing)?\b|\bbilling\s+limit\b",
-        query,
-        re.IGNORECASE,
-    ))
-
-
 def _format_contract_cap_analysis(contract_cap_terms: list[dict]) -> str:
     lines = ["FINDINGS:"]
     for term in contract_cap_terms:
         amount = term.get("monthly_cap_amount") or term.get("monthly_cap_inr", 0)
         currency = term.get("currency", "INR")
-        lines.append(
-            "- The cited contract sets a maximum monthly billing cap of "
-            f"{currency} {amount:,} for {term['vendor_name']} "
-            f"(source: {term['source_file']}, page {term['page_number']}; "
-            f"term: {term['effective_date']} to {term['expiry_date']})."
+        ob_type = term.get("obligation_type", "hard_cap")
+        period_note = (
+            f"active tier {term['period_start']} to {term['period_end']}"
+            if term.get("period_start") and term.get("period_end")
+            else f"term: {term['effective_date']} to {term['expiry_date']}"
         )
+        label = (
+            "a stepped monthly rate"
+            if ob_type == "stepped_schedule"
+            else (
+                "a fixed monthly installment/retainer (not an exclusive spend ceiling)"
+                if ob_type in {"fixed_retainer", "fixed_installment"}
+                else "a maximum monthly billing cap"
+            )
+        )
+        lines.append(
+            f"- The cited contract sets {label} of {currency} {amount:,} for {term['vendor_name']} "
+            f"[obligation_type={ob_type}] (source: {term['source_file']}, page {term['page_number']}; {period_note})."
+        )
+        mods = term.get("contract_modifiers") or {}
+        if mods:
+            lines.append(
+                "- Documented billing modifiers require review alongside monthly variance: "
+                + ", ".join(f"{k}={v}" for k, v in sorted(mods.items()))
+                + "."
+            )
     lines.extend([
         "- This evidence establishes a monthly aggregate comparison policy; "
         "the finance agent must compare the sum of invoices in each calendar month.",
@@ -600,17 +570,7 @@ def _deterministic_contract_analysis(
 
 
 def _deterministic_gdpr_section(vendor_name: str, normalized: str) -> str:
-    has_gdpr = bool(re.search(
-        r"\bgdpr\b|general\s+data\s+protection\s+regulation|data\s+protection",
-        normalized,
-    ))
-    # Guard against explicit negative statements ("no data processing agreement")
-    if (
-        has_gdpr
-        and not re.search(r"\bgdpr\b|general\s+data\s+protection\s+regulation", normalized)
-        and re.search(r"\bno\s+(?:personal\s+)?data\s+(?:protection|processing)\s+agreement", normalized)
-    ):
-        has_gdpr = False
+    has_gdpr = extract_gdpr_flag(normalized)
     finding = (
         "The cited contract contains GDPR/data-protection language."
         if has_gdpr
@@ -625,17 +585,9 @@ def _deterministic_gdpr_section(vendor_name: str, normalized: str) -> str:
 
 
 def _deterministic_penalty_section(vendor_name: str, normalized: str) -> str:
-    penalty_match = re.search(
-        r"late\s+payment\s+(?:fee|penalty)\s+of\s+(\d+(?:\.\d+)?%)|"
-        r"late[-\s]?fee\s+(?:of\s+)?(\d+(?:\.\d+)?%)|"
-        r"late\s+(?:payments?|charges?)\b[^.\n]{0,100}?\(?(\d+(?:\.\d+)?)\s*%\)?",
-        normalized,
-    )
-    percentage = next((group for group in penalty_match.groups() if group), None) if penalty_match else None
-    if percentage and not percentage.endswith("%"):
-        percentage = f"{percentage}%"
-    if percentage:
-        rate = float(percentage.rstrip("%"))
+    rate = extract_late_fee_pct(normalized)
+    if rate is not None:
+        percentage = f"{rate:g}%"
         assessment = "unusually high" if rate > 10 else "within the prototype's normal range"
         finding = f"The cited late-payment penalty is {percentage} per month, which is {assessment}."
         risk_level = "HIGH" if rate > 10 else "LOW"
@@ -683,17 +635,13 @@ def _is_penalty_question(query: str) -> bool:
 
 
 def _extract_contract_cap_terms(scored_results: list[tuple]) -> list[dict]:
-    """Carry cited monthly-cap evidence into the finance step without LLM parsing.
-
-    Supports multi-currency contracts (USD, GBP, EUR, INR) via the generalised
-    MONTHLY_CAP_PATTERN. The key ``monthly_cap_inr`` is kept for backward
-    compatibility with the finance agent and evaluation suite; the actual
-    currency may differ for real-contract fixtures.
-    """
+    """Carry cited monthly-cap and obligation metadata into Finance without LLM parsing."""
     terms = []
     seen = set()
     parsed_eff: str | None = None
     parsed_exp: str | None = None
+    joined_text = "\n".join(d.page_content for d, _ in scored_results)
+    modifiers = extract_contract_modifiers(joined_text) if joined_text else {}
     for document, _score in scored_results:
         for match in MONTHLY_CAP_PATTERN.finditer(document.page_content):
             metadata = document.metadata
@@ -706,11 +654,17 @@ def _extract_contract_cap_terms(scored_results: list[tuple]) -> list[dict]:
             exp_date = metadata.get("expiry_date") or None
             if not eff_date or not exp_date:
                 if parsed_eff is None and parsed_exp is None:
-                    joined_text = "\n".join(d.page_content for d, _ in scored_results)
                     parsed_eff, parsed_exp = extract_contract_dates(joined_text)
                 eff_date = eff_date or parsed_eff
                 exp_date = exp_date or parsed_exp
-            key = (vendor_name, amount, currency, metadata.get("filename"), metadata.get("page_number"))
+
+            snippet = match.group(0).strip()
+            clause_ctx = document.page_content[max(0, match.start() - 60):min(len(document.page_content), match.end() + 80)]
+            obligation_type = classify_cap_clause(snippet, clause_ctx)
+            period_start, period_end = extract_cap_period_bounds(
+                document.page_content, match.start(), match.end(), eff_date, exp_date
+            )
+            key = (vendor_name, amount, currency, period_start, period_end, metadata.get("filename"), metadata.get("page_number"))
             if key in seen:
                 continue
             seen.add(key)
@@ -719,6 +673,10 @@ def _extract_contract_cap_terms(scored_results: list[tuple]) -> list[dict]:
                 "monthly_cap_inr": amount,   # kept for backward compat
                 "monthly_cap_amount": amount,
                 "currency": currency,
+                "obligation_type": obligation_type,
+                "period_start": period_start,
+                "period_end": period_end,
+                "contract_modifiers": modifiers,
                 "source_file": metadata.get("filename", "Unknown"),
                 "page_number": metadata.get("page_number", "?"),
                 "effective_date": eff_date,
@@ -727,20 +685,9 @@ def _extract_contract_cap_terms(scored_results: list[tuple]) -> list[dict]:
     return terms
 
 
-def _has_conflicting_monthly_cap_values(contract_cap_terms: list[dict]) -> bool:
-    """Return true when one vendor has multiple cited cap values.
-
-    The current policy supports one cap across one contract term. A changed cap
-    inside a month needs explicit effective-date/proration policy, so it must
-    not be silently reduced to whichever clause retrieval returned first.
-    """
-    caps_by_vendor: dict[str, set[int]] = {}
-    for term in contract_cap_terms:
-        vendor_name = str(term.get("vendor_name", "Unknown"))
-        cap = term.get("monthly_cap_amount") or term.get("monthly_cap_inr")
-        if isinstance(cap, (int, float)):
-            caps_by_vendor.setdefault(vendor_name, set()).add(int(cap))
-    return any(len(caps) > 1 for caps in caps_by_vendor.values())
+def _has_conflicting_monthly_cap_values(contract_cap_terms: list[dict], query: str = "") -> bool:
+    """Return true when multiple caps lack disjoint effective periods or split a queried month."""
+    return has_unresolved_cap_conflict(contract_cap_terms, query=query)
 
 
 def _abstain_response(
