@@ -22,7 +22,7 @@ Returns access and refresh JWTs for an existing user.
 
 ### `POST /auth/refresh`
 
-Exchanges a refresh token (`type=refresh`) for a new access/refresh pair. Refresh tokens are rejected as Bearer credentials on protected endpoints.
+Rotates a refresh token (`type=refresh`, unique `jti`) once for a new access/refresh pair. Replaying an already-consumed refresh token returns `401` and revokes active refresh tokens for that user. Refresh tokens are rejected as Bearer credentials on protected endpoints.
 
 ```json
 {"refresh_token":"<refresh-token>"}
@@ -58,6 +58,12 @@ The response contains:
   `recommended_actions`, `evidence_summary`, `synthesis_method`) when synthesized.
 - `review_escalations`: structured reason, recommended action, and optional
   retrieval confidence when Proviso declines a conclusion.
+- `audit_id`: durable database record ID in `query_audit_logs`.
+
+### `GET /query/history?limit=50`
+
+Protected endpoint returning persisted audit traces, SQL queries, cited sources,
+escalations, and scorecards for the caller (`admin` sees all records, max `limit=200`).
 
 The route limits queries to 2,000 characters and applies per-client rate
 limiting. SQL-like destructive input is rejected before agent execution.
@@ -84,17 +90,17 @@ The maximum limit is 500.
 
 ## Self-Service Ingestion endpoints (protected)
 
-- `POST /contracts/ingest`: multipart PDF or TXT upload (`<= 10 MB`), parses term dates and monthly caps, splits into parent-child chunks, embeds into ChromaDB, and creates/resolves the vendor record in SQL.
-- `POST /invoices/upload`: multipart CSV upload (`vendor_name`, `invoice_date`, `amount_due`, `payment_status`) validating schema and dates before inserting into the SQL ledger.
+- `POST /contracts/ingest`: multipart PDF or TXT upload (`<= 10 MB`), parses term dates, obligation classes (`hard_cap`, `stepped_schedule`, `fixed_retainer`, `fixed_installment`), modifiers, GDPR/late-fee terms, embeds chunks into ChromaDB off the event loop, and persists `vendors` + `contract_terms` rows in SQL so `/analytics/*` and `Proof View` reflect uploaded contracts immediately.
+- `POST /invoices/upload`: multipart CSV upload (`<= 10 MB`, columns `vendor_name`, `invoice_date`, `amount_due`, `payment_status`) validating schema and dates before inserting into the SQL ledger.
 
 ## Analytics endpoints (protected)
 
-All `/analytics/*` endpoints require a valid access token (`Authorization: Bearer <access-token>`) and read live SQL vendor/invoice records joined with contract metadata:
+All `/analytics/*` endpoints require a valid access token (`Authorization: Bearer <access-token>`) and read SQL `vendors`, `invoices`, and `contract_terms` records (with matching-name fallback to `contracts_metadata.json` for legacy seeded DBs):
 
-- `GET /analytics/vendors`: per-vendor spend totals, invoice counts, overdue counts, and contract risk attributes.
+- `GET /analytics/vendors`: per-vendor spend totals, invoice counts, overdue counts, currency, obligation type, and contract risk attributes.
 - `GET /analytics/compliance`: GDPR coverage and high-penalty contract counts.
 - `GET /analytics/anomalies`: flagged contracts (high penalties, missing GDPR, low monthly caps).
-- `GET /analytics/cost-overview`: live SQL totals, monthly status breakdown, vendor-month cap breaches, duplicate payment candidates, and recent invoice sample.
+- `GET /analytics/cost-overview`: SQL-aggregated spend totals, monthly status breakdown, vendor-month cap breaches (including stepped schedules), duplicate payment candidates, and recent invoice sample.
 
 ## System endpoints
 

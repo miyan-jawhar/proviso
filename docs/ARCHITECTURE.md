@@ -14,7 +14,7 @@ Streamlit UI
     ▼
 FastAPI
     │
-    ├── SQLite: vendors, invoices, users, feedback
+    ├── SQLite: vendors, invoices, contract_terms, users, feedback, refresh_tokens, query_audit_logs
     ├── local Chroma: contract chunks + page/vendor metadata
     └── LangGraph
           ├── Legal: retrieve / cite / evidence-gate
@@ -23,34 +23,42 @@ FastAPI
 ```
 
 The optional Docker profile swaps the ledger for PostgreSQL and can use a
-Chroma service. Prefect remains available for repeatable ingestion, but it is
-not required for the local demonstration.
+Chroma service, automatically initializing tables and the least-privilege
+`readonly_agent` PostgreSQL role on FastAPI startup. Prefect remains available
+for repeatable ingestion, but it is not required for the local demonstration.
 
 ## Evidence-gated cap decision
 
 For a contract-cap question, execution follows a sequential evidence-dependency pipeline:
 
 1. The supervisor sends the question to Legal.
-2. Legal requires an unambiguous vendor identity, retrieves only that vendor's
-   indexed contract evidence, and cites the monthly cap, currency, and contract term.
-3. Finance builds a read-only, dialect-aware monthly aggregation from that
-   cited cap—not from an invoice average—and computes `cap_breach_result`.
+2. Legal performs case-insensitive normalized vendor-entity binding, checks
+   whether an alleged amendment exists in the indexed corpus before escalating,
+   and cites the monthly limit, obligation class (`hard_cap`, `stepped_schedule`,
+   `fixed_retainer`, `fixed_installment`), documented billing modifiers, and contract term.
+3. Finance builds a read-only, dialect-aware monthly aggregation (or `CASE` SQL
+   over disjoint stepped tiers) from that cited contract evidence—not from an
+   invoice average—and computes `cap_breach_result`, escalating if any calendar
+   month spans a mid-month transition.
 4. Risk Synthesizer compiles legal and financial evidence into a structured
-   `risk_scorecard` (`overall_severity`, `risk_dimensions`, `recommended_actions`).
+   `risk_scorecard` (`overall_severity`, `risk_dimensions`, `recommended_actions`),
+   distinguishing exclusive spending caps from retainers with overtime, milestone,
+   deposit, or reimbursement modifiers.
 5. The final report exposes the scorecard, source citations, executed SQL, agent trace, and
-   monthly breach/excess values.
+   monthly breach/excess values, and persists an audit record in `query_audit_logs`.
 
 The system declines to decide when the vendor is ambiguous or absent from the
-corpus, retrieval is weak, the cap scope is underspecified, or a material
-amendment/side letter is not in the indexed evidence.
+corpus, retrieval is weak, the cap scope is underspecified, or an unindexed
+external amendment/email/side letter is asserted.
 
 ## Data and persistence
 
-- **Contracts:** 50 synthetic PDFs, ingested into persistent local Chroma.
-- **Ledger:** synthetic vendors and invoices in `data/enterprise_ledger.db`.
-- **Application state:** users and feedback live in the same local SQLite
-  database. Startup creates/migrates the small `users` and `feedback` tables
-  and seeds the local demonstration account (`admin` / `admin123`).
+- **Contracts:** 50 synthetic PDFs ingested into persistent local Chroma, plus
+  self-service PDF/TXT uploads persisted to SQL `contract_terms` and Chroma
+  off the ASGI event loop.
+- **Ledger:** synthetic vendors, invoices, and `contract_terms` in `data/enterprise_ledger.db`.
+- **Application state:** `users`, `feedback`, rotated `refresh_tokens` (JTI
+  revocation), and `query_audit_logs` live in the same relational database.
 - **Feedback:** chat ratings are submitted to the protected API and can be
   viewed in XAI Explorer. They are stored for review only; there is no
   automatic model training loop.
@@ -58,12 +66,14 @@ amendment/side letter is not in the indexed evidence.
 ## Security boundary
 
 The Finance agent accepts a single allow-listed read-only SQL statement after
-AST validation. SQLite connections use `PRAGMA query_only`; the Docker profile
-configures a PostgreSQL read-only role and unprivileged `appuser` containers.
+`sqlglot` AST validation. SQLite connections use `PRAGMA query_only`; the Docker profile
+provisions the PostgreSQL `readonly_agent` role (`SELECT` scoped strictly to
+`vendors`, `invoices`, and `contract_terms`) and unprivileged `appuser` containers.
 JWT enforces `type=access` on protected `/query`, `/feedback`, and `/analytics/*`
-routes while rejecting `type=refresh` tokens, SlowAPI applies per-client rate
-limits on `/query` and `/auth/*`, and `/query` executes synchronous agent/vector
-calls off the ASGI event loop.
+routes while rotating and tracking refresh token JTIs in `refresh_tokens` to reject
+replay attacks. SlowAPI applies per-client rate limits on `/query` and `/auth/*`,
+and `/query` and `/contracts/ingest` execute heavy synchronous agent/embedding work
+off the ASGI event loop.
 
 These controls are prototype safeguards, not a production security
 certification. Proviso does not provide enterprise identity management,

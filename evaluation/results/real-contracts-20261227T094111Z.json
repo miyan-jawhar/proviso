@@ -1,0 +1,268 @@
+{
+  "timestamp": "20261227T094111Z",
+  "corpus": "US SEC EDGAR Exhibit 10 public filings",
+  "metadata_sha256": "ea79a4e8c4a549ae0525771cef8a9b7126fa9683bf6cbd5e1dd467a99ce2eaaa",
+  "cases_sha256": "29f659f801c41022ea5570887f89a782616ad68a6a55a89c0a7c4efbb0337d5f",
+  "summary": {
+    "total": 8,
+    "strict_single_cap_accuracy": "8/8",
+    "obligation_taxonomy": {
+      "hard_cap": "1/1",
+      "fixed_retainer_or_installment": "4/4",
+      "stepped_schedule": "1/1"
+    },
+    "modifiers_detected_accuracy": "8/8",
+    "cap_recall": 1.0,
+    "cap_recall_ratio": "6/6",
+    "cap_false_positives": 0,
+    "entity_binding_accuracy": "8/8",
+    "gdpr_detection_accuracy": "8/8",
+    "late_fee_extraction": "8/8",
+    "mean_retrieval_precision_at_k": null,
+    "cross_domain_sec_scorecards": null
+  },
+  "documented_failure_modes": [],
+  "results": [
+    {
+      "filename": "sec_ex10_factor_bioscience.txt",
+      "vendor_name": "Factor Bioscience Inc.",
+      "sec_form": "8-K / Exhibit 10.1",
+      "filing_date": "2022-09-15",
+      "currency": "USD",
+      "expected_cap": 416667,
+      "expected_gdpr": false,
+      "expected_late_fee": 1.5,
+      "clause_type_expected": "fixed_installment",
+      "clause_types_detected": [
+        "fixed_installment"
+      ],
+      "clause_type_pass": true,
+      "modifiers_detected": [
+        "aggregate_cap",
+        "milestone_credits",
+        "upfront_deposit"
+      ],
+      "modifiers_pass": true,
+      "extracted_caps": [
+        416667
+      ],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (fixed_installment)",
+      "entity_bind_pass": true,
+      "gdpr_detected": false,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": 1.5,
+      "late_fee_extraction_pass": true
+    },
+    {
+      "filename": "sec_ex10_caredx_consulting.txt",
+      "vendor_name": "CareDx, Inc.",
+      "sec_form": "10-Q / Exhibit 10.2",
+      "filing_date": "2022-08-04",
+      "currency": "USD",
+      "expected_cap": 10000,
+      "expected_gdpr": false,
+      "expected_late_fee": null,
+      "clause_type_expected": "fixed_retainer",
+      "clause_types_detected": [
+        "fixed_retainer"
+      ],
+      "clause_type_pass": true,
+      "modifiers_detected": [
+        "aggregate_cap",
+        "milestone_bonus",
+        "reimbursable_expenses"
+      ],
+      "modifiers_pass": true,
+      "extracted_caps": [
+        10000
+      ],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (fixed_retainer)",
+      "entity_bind_pass": true,
+      "gdpr_detected": false,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": null,
+      "late_fee_extraction_pass": true
+    },
+    {
+      "filename": "sec_ex10_great_lakes_consulting.txt",
+      "vendor_name": "Great Lakes Dredge & Dock Company, LLC",
+      "sec_form": "10-Q / Exhibit 10.1",
+      "filing_date": "2023-05-02",
+      "currency": "USD",
+      "expected_cap": 12864,
+      "expected_gdpr": false,
+      "expected_late_fee": null,
+      "clause_type_expected": "fixed_retainer",
+      "clause_types_detected": [
+        "fixed_retainer"
+      ],
+      "clause_type_pass": true,
+      "modifiers_detected": [
+        "aggregate_cap",
+        "overtime_hourly_rate",
+        "overtime_hours_threshold",
+        "reimbursable_expenses",
+        "reimbursement_cap"
+      ],
+      "modifiers_pass": true,
+      "extracted_caps": [
+        12864
+      ],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (fixed_retainer)",
+      "entity_bind_pass": true,
+      "gdpr_detected": false,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": null,
+      "late_fee_extraction_pass": true
+    },
+    {
+      "filename": "sec_ex10_ibotta_consulting.txt",
+      "vendor_name": "Ibotta, Inc.",
+      "sec_form": "10-Q / Exhibit 10.2",
+      "filing_date": "2025-05-15",
+      "currency": "USD",
+      "expected_cap": 500,
+      "expected_gdpr": false,
+      "expected_late_fee": null,
+      "clause_type_expected": "fixed_retainer",
+      "clause_types_detected": [
+        "fixed_retainer"
+      ],
+      "clause_type_pass": true,
+      "modifiers_detected": [
+        "reimbursable_expenses",
+        "reimbursement_cap"
+      ],
+      "modifiers_pass": true,
+      "extracted_caps": [
+        500
+      ],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (fixed_retainer)",
+      "entity_bind_pass": true,
+      "gdpr_detected": false,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": null,
+      "late_fee_extraction_pass": true
+    },
+    {
+      "filename": "sec_ex10_gigcapital4_services.txt",
+      "vendor_name": "GigCapital4, Inc.",
+      "sec_form": "S-1 / Exhibit 10.10",
+      "filing_date": "2021-02-12",
+      "currency": "USD",
+      "expected_cap": 15000,
+      "expected_gdpr": false,
+      "expected_late_fee": null,
+      "clause_type_expected": "hard_cap",
+      "clause_types_detected": [
+        "hard_cap"
+      ],
+      "clause_type_pass": true,
+      "modifiers_detected": [
+        "reimbursable_expenses"
+      ],
+      "modifiers_pass": true,
+      "extracted_caps": [
+        15000
+      ],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (hard_cap)",
+      "entity_bind_pass": true,
+      "gdpr_detected": false,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": null,
+      "late_fee_extraction_pass": true
+    },
+    {
+      "filename": "sec_ex10_inclin_oramed_msa.txt",
+      "vendor_name": "InClin, Inc.",
+      "sec_form": "8-K / Exhibit 10.1",
+      "filing_date": "2024-09-26",
+      "currency": "USD",
+      "expected_cap": null,
+      "expected_gdpr": true,
+      "expected_late_fee": 1.0,
+      "clause_type_expected": "no_monetary_cap",
+      "clause_types_detected": [],
+      "clause_type_pass": true,
+      "modifiers_detected": [],
+      "modifiers_pass": true,
+      "extracted_caps": [],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (no_monetary_cap)",
+      "entity_bind_pass": true,
+      "gdpr_detected": true,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": 1.0,
+      "late_fee_extraction_pass": true
+    },
+    {
+      "filename": "sec_ex10_applife_consulting.txt",
+      "vendor_name": "Applife Digital Solutions Inc.",
+      "sec_form": "8-K / Exhibit 10.1",
+      "filing_date": "2023-08-11",
+      "currency": "USD",
+      "expected_cap": 5555,
+      "expected_gdpr": false,
+      "expected_late_fee": null,
+      "clause_type_expected": "stepped_schedule",
+      "clause_types_detected": [
+        "stepped_schedule"
+      ],
+      "clause_type_pass": true,
+      "modifiers_detected": [
+        "aggregate_cap",
+        "per_recipient_multiplier"
+      ],
+      "modifiers_pass": true,
+      "extracted_caps": [
+        2777,
+        5555
+      ],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (stepped_schedule)",
+      "entity_bind_pass": true,
+      "gdpr_detected": false,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": null,
+      "late_fee_extraction_pass": true
+    },
+    {
+      "filename": "sec_ex10_bellring_amendment.txt",
+      "vendor_name": "BellRing Brands, Inc.",
+      "sec_form": "10-Q / Exhibit 10.23",
+      "filing_date": "2023-08-08",
+      "currency": "USD",
+      "expected_cap": null,
+      "expected_gdpr": false,
+      "expected_late_fee": null,
+      "clause_type_expected": "no_monetary_cap",
+      "clause_types_detected": [],
+      "clause_type_pass": true,
+      "modifiers_detected": [],
+      "modifiers_pass": true,
+      "extracted_caps": [],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (no_monetary_cap)",
+      "entity_bind_pass": true,
+      "gdpr_detected": false,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": null,
+      "late_fee_extraction_pass": true
+    }
+  ],
+  "live_chroma_rag": null,
+  "sec_cross_domain_graph": null
+}

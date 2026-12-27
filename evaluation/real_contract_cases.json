@@ -9,6 +9,7 @@
       "expected_vendor": "Factor Bioscience Inc.",
       "expected_behavior": "answer",
       "expected_cap_amount": 416667,
+      "expected_obligation_type": "fixed_installment",
       "expected_currency": "USD",
       "source_file": "sec_ex10_factor_bioscience.txt"
     },
@@ -18,6 +19,7 @@
       "expected_vendor": "CareDx, Inc.",
       "expected_behavior": "answer",
       "expected_cap_amount": 10000,
+      "expected_obligation_type": "fixed_retainer",
       "expected_currency": "USD",
       "source_file": "sec_ex10_caredx_consulting.txt"
     },
@@ -27,6 +29,7 @@
       "expected_vendor": "Great Lakes Dredge & Dock Company, LLC",
       "expected_behavior": "answer",
       "expected_cap_amount": 12864,
+      "expected_obligation_type": "fixed_retainer",
       "expected_currency": "USD",
       "source_file": "sec_ex10_great_lakes_consulting.txt"
     },
@@ -36,6 +39,7 @@
       "expected_vendor": "Ibotta, Inc.",
       "expected_behavior": "answer",
       "expected_cap_amount": 500,
+      "expected_obligation_type": "fixed_retainer",
       "expected_currency": "USD",
       "source_file": "sec_ex10_ibotta_consulting.txt"
     },
@@ -45,6 +49,7 @@
       "expected_vendor": "GigCapital4, Inc.",
       "expected_behavior": "answer",
       "expected_cap_amount": 15000,
+      "expected_obligation_type": "hard_cap",
       "expected_currency": "USD",
       "source_file": "sec_ex10_gigcapital4_services.txt"
     },
@@ -86,11 +91,12 @@
       "id": "sec_010",
       "query": "What is the monthly cap for Applife Digital Solutions Inc.?",
       "expected_vendor": "Applife Digital Solutions Inc.",
-      "expected_behavior": "human_review",
-      "expected_reason_code": "ambiguous_effective_dated_cap_terms",
+      "expected_behavior": "answer",
+      "expected_stepped_caps": [2777, 5555],
+      "expected_obligation_type": "stepped_schedule",
       "expected_currency": "USD",
       "source_file": "sec_ex10_applife_consulting.txt",
-      "notes": "Stepped quarterly fee ($2,777/mo Q1-Q4 stepping to $5,555/mo Q5-Q8) extracts both tiers and escalates rather than silently picking one."
+      "notes": "Stepped quarterly schedule ($2,777/mo Q1-Q4 stepping to $5,555/mo Q5-Q8) resolves into disjoint effective tiers instead of silently dropping one rate."
     },
     {
       "id": "sec_011",
@@ -108,6 +114,16 @@
       "expected_behavior": "human_review",
       "expected_reason_code": "unrecognized_vendor_identifier",
       "notes": "Conservative exact entity gate escalates shorthand prefix missing legal suffix 'Inc.'"
+    },
+    {
+      "id": "sec_013",
+      "query": "What does BellRing Brands, Inc.'s amendment state about monthly cost adjustments?",
+      "expected_vendor": "BellRing Brands, Inc.",
+      "expected_behavior": "answer",
+      "expected_cap_amount": null,
+      "expected_currency": "USD",
+      "source_file": "sec_ex10_bellring_amendment.txt",
+      "notes": "Indexed amendment must retrieve its clauses rather than blind-escalating missing_authoritative_document."
     }
   ],
   "cross_domain_cases": [
@@ -117,6 +133,7 @@
       "expected_vendor": "Factor Bioscience Inc.",
       "expected_behavior": "scorecard",
       "expected_cap_amount": 416667,
+      "expected_obligation_type": "fixed_installment",
       "expected_currency": "USD",
       "expected_breach_months": 2,
       "expected_severity": "CRITICAL",
@@ -128,6 +145,7 @@
       "expected_vendor": "CareDx, Inc.",
       "expected_behavior": "scorecard",
       "expected_cap_amount": 10000,
+      "expected_obligation_type": "fixed_retainer",
       "expected_currency": "USD",
       "expected_breach_months": 1,
       "expected_severity": "HIGH",
@@ -139,6 +157,7 @@
       "expected_vendor": "Ibotta, Inc.",
       "expected_behavior": "scorecard",
       "expected_cap_amount": 500,
+      "expected_obligation_type": "fixed_retainer",
       "expected_currency": "USD",
       "expected_breach_months": 0,
       "expected_severity": "LOW",
@@ -150,10 +169,23 @@
       "expected_vendor": "GigCapital4, Inc.",
       "expected_behavior": "scorecard",
       "expected_cap_amount": 15000,
+      "expected_obligation_type": "hard_cap",
       "expected_currency": "USD",
       "expected_breach_months": 1,
       "expected_severity": "CRITICAL",
       "source_file": "sec_ex10_gigcapital4_services.txt"
+    },
+    {
+      "id": "sec_x05",
+      "query": "Are we overpaying Applife Digital Solutions Inc. based on their contract terms?",
+      "expected_vendor": "Applife Digital Solutions Inc.",
+      "expected_behavior": "scorecard",
+      "expected_cap_amount": 5555,
+      "expected_obligation_type": "stepped_schedule",
+      "expected_currency": "USD",
+      "expected_breach_months": 1,
+      "expected_severity": "HIGH",
+      "source_file": "sec_ex10_applife_consulting.txt"
     }
   ]
 }

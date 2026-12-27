@@ -146,24 +146,48 @@ def evaluate_contract(meta: dict[str, Any], store: _InMemoryContractStore) -> di
         },
     )
 
-    # 1. Strict monthly-cap extraction (no spurious conflicting values allowed)
+    # 1. Clause-type aware monetary rate/cap extraction
     cap_terms = _extract_contract_cap_terms([(doc, 0.9)])
     extracted_caps = sorted({t["monthly_cap_inr"] for t in cap_terms})
     has_conflict = _has_conflicting_monthly_cap_values(cap_terms)
     expected_cap = meta.get("monthly_cap")
+    expected_caps = meta.get("expected_caps")
+    expected_clause_type = meta.get("clause_type")
+    extracted_clause_types = sorted({t.get("obligation_type", "hard_cap") for t in cap_terms})
+    detected_modifiers = sorted((cap_terms[0].get("contract_modifiers") or {}).keys()) if cap_terms else []
+    expected_modifiers = sorted(meta.get("expected_modifiers") or [])
 
-    if expected_cap is None:
+    if expected_caps is not None:
+        cap_pass = extracted_caps == sorted(expected_caps) and not has_conflict
+    elif expected_cap is None:
         cap_pass = len(extracted_caps) == 0 and not has_conflict
     else:
         cap_pass = extracted_caps == [expected_cap] and not has_conflict
 
+    if expected_clause_type == "no_monetary_cap":
+        clause_type_pass = len(cap_terms) == 0
+    elif expected_clause_type:
+        clause_type_pass = expected_clause_type in extracted_clause_types
+    else:
+        clause_type_pass = True
+
+    modifiers_pass = all(mod in detected_modifiers for mod in expected_modifiers)
+
+    result["clause_type_expected"] = expected_clause_type
+    result["clause_types_detected"] = extracted_clause_types
+    result["clause_type_pass"] = clause_type_pass
+    result["modifiers_detected"] = detected_modifiers
+    result["modifiers_pass"] = modifiers_pass
     result["extracted_caps"] = extracted_caps
     result["has_cap_conflict"] = has_conflict
-    result["cap_extraction_pass"] = cap_pass
+    result["cap_extraction_pass"] = cap_pass and clause_type_pass
     result["cap_extraction_note"] = (
-        "PASS"
-        if cap_pass
-        else f"FAIL — expected {[expected_cap] if expected_cap is not None else []}, got {extracted_caps} (conflict={has_conflict})"
+        f"PASS ({expected_clause_type})"
+        if (cap_pass and clause_type_pass)
+        else (
+            f"FAIL — expected caps={expected_caps or ([expected_cap] if expected_cap is not None else [])} "
+            f"({expected_clause_type}), got {extracted_caps} ({extracted_clause_types}, conflict={has_conflict})"
+        )
     )
 
     # 2. Vendor entity binding check
@@ -244,8 +268,19 @@ def evaluate_live_chroma_cases(cases_path: Path, real_settings=None, vectorstore
                 and escalations[0].get("reason_code") == case.get("expected_reason_code")
                 and not fell_back_to_llm
             )
+        elif "expected_stepped_caps" in case:
+            caps = sorted({t["monthly_cap_inr"] for t in cap_terms})
+            ob_types = {t.get("obligation_type") for t in cap_terms}
+            passed = (
+                (not escalations)
+                and not fell_back_to_llm
+                and caps == sorted(case["expected_stepped_caps"])
+                and case.get("expected_obligation_type", "stepped_schedule") in ob_types
+            )
         elif "expected_cap_amount" in case:
             caps = [t["monthly_cap_inr"] for t in cap_terms]
+            ob_types = {t.get("obligation_type") for t in cap_terms}
+            expected_ob = case.get("expected_obligation_type")
             if case["expected_cap_amount"] is None:
                 passed = (not escalations) and caps == []
             else:
@@ -253,6 +288,7 @@ def evaluate_live_chroma_cases(cases_path: Path, real_settings=None, vectorstore
                     (not escalations)
                     and not fell_back_to_llm
                     and caps == [case["expected_cap_amount"]]
+                    and (not expected_ob or expected_ob in ob_types)
                 )
         elif "expected_gdpr" in case:
             passed = (not escalations) and not fell_back_to_llm and (case.get("expected_risk_level", "") in msg)
@@ -338,12 +374,16 @@ def evaluate_sec_cross_domain_graph(
         scorecard = out.get("risk_scorecard") or {}
         breach_months = scorecard.get("evidence_summary", {}).get("breach_months_detected", -1)
         severity = scorecard.get("overall_severity")
+        dims = scorecard.get("risk_dimensions") or []
+        dim_ob_types = {d.get("obligation_type") for d in dims if d.get("obligation_type")}
+        expected_ob = case.get("expected_obligation_type")
         passed = (
             llm.calls == calls_before
             and out.get("review_escalations") == []
             and out.get("error_log") == []
             and severity == case["expected_severity"]
             and breach_months == case["expected_breach_months"]
+            and (not expected_ob or expected_ob in dim_ob_types)
             and "Risk Scorecard" in out.get("final_report", "")
         )
         case_results.append({
@@ -419,20 +459,30 @@ def main() -> None:
     for meta in metadata_list:
         r = evaluate_contract(meta, store)
         results.append(r)
-        ok = r["cap_extraction_pass"] and r["entity_bind_pass"] and r["gdpr_extraction_pass"] and r["late_fee_extraction_pass"]
+        ok = (
+            r["cap_extraction_pass"]
+            and r["modifiers_pass"]
+            and r["entity_bind_pass"]
+            and r["gdpr_extraction_pass"]
+            and r["late_fee_extraction_pass"]
+        )
         print(f"{'✓' if ok else '!'} {meta['vendor_name']} ({meta.get('sec_form')})")
-        print(f"  Cap:      {r['cap_extraction_note']}")
+        print(f"  Cap/Role: {r['cap_extraction_note']} | modifiers={r['modifiers_detected']}")
         print(f"  Entity:   {'PASS' if r['entity_bind_pass'] else 'FAIL'}")
         print(f"  GDPR:     {'PASS' if r['gdpr_extraction_pass'] else 'FAIL'} (detected={r['gdpr_detected']})")
         print(f"  Late fee: {'PASS' if r['late_fee_extraction_pass'] else 'FAIL'} (detected={r['late_fee_detected']})")
 
     total = len(results)
     cap_pass = sum(1 for r in results if r.get("cap_extraction_pass"))
+    hard_caps = [r for r in results if r.get("clause_type_expected") == "hard_cap"]
+    retainers = [r for r in results if r.get("clause_type_expected") in {"fixed_retainer", "fixed_installment"}]
+    stepped = [r for r in results if r.get("clause_type_expected") == "stepped_schedule"]
     positive_caps = [r for r in results if r.get("expected_cap") is not None]
     cap_recall_tp = sum(1 for r in positive_caps if r.get("cap_extraction_pass"))
     cap_recall = round(cap_recall_tp / len(positive_caps), 4) if positive_caps else None
     negative_caps = [r for r in results if r.get("expected_cap") is None]
     cap_fp = sum(1 for r in negative_caps if not r.get("cap_extraction_pass"))
+    mod_pass = sum(1 for r in results if r.get("modifiers_pass"))
     ent_pass = sum(1 for r in results if r.get("entity_bind_pass"))
     gdpr_pass = sum(1 for r in results if r.get("gdpr_extraction_pass"))
     fee_pass = sum(1 for r in results if r.get("late_fee_extraction_pass"))
@@ -474,7 +524,14 @@ def main() -> None:
 
     print("\n" + "=" * 70)
     print(f"  Filings evaluated:          {total}")
-    print(f"  Strict single-cap accuracy: {cap_pass}/{total} (recall={cap_recall_tp}/{len(positive_caps)}, false_positives={cap_fp})")
+    print(
+        f"  Obligation & cap accuracy:  {cap_pass}/{total} "
+        f"(hard_cap={sum(1 for r in hard_caps if r['cap_extraction_pass'])}/{len(hard_caps)}, "
+        f"retainer_installment={sum(1 for r in retainers if r['cap_extraction_pass'])}/{len(retainers)}, "
+        f"stepped_schedule={sum(1 for r in stepped if r['cap_extraction_pass'])}/{len(stepped)}, "
+        f"false_positives={cap_fp})"
+    )
+    print(f"  Contract modifiers match:   {mod_pass}/{total}")
     print(f"  Entity binding accuracy:    {ent_pass}/{total}")
     print(f"  GDPR detection accuracy:    {gdpr_pass}/{total}")
     print(f"  Late-fee extraction:        {fee_pass}/{total}")
@@ -501,6 +558,12 @@ def main() -> None:
                 "summary": {
                     "total": total,
                     "strict_single_cap_accuracy": f"{cap_pass}/{total}",
+                    "obligation_taxonomy": {
+                        "hard_cap": f"{sum(1 for r in hard_caps if r['cap_extraction_pass'])}/{len(hard_caps)}",
+                        "fixed_retainer_or_installment": f"{sum(1 for r in retainers if r['cap_extraction_pass'])}/{len(retainers)}",
+                        "stepped_schedule": f"{sum(1 for r in stepped if r['cap_extraction_pass'])}/{len(stepped)}",
+                    },
+                    "modifiers_detected_accuracy": f"{mod_pass}/{total}",
                     "cap_recall": cap_recall,
                     "cap_recall_ratio": f"{cap_recall_tp}/{len(positive_caps)}",
                     "cap_false_positives": cap_fp,

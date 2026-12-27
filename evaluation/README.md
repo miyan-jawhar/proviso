@@ -77,7 +77,7 @@ the same controlled testbed. It catches regressions in grouping, effective-date
 filtering, cap comparisons, and seeded-ledger drift; it does not establish
 real-world detection precision or recall.
 
-The [latest local run](results/cap-detection-20261213T152248Z.json)
+The [latest local run](results/cap-detection-20261227T093427Z.json)
 found all **30/30** manifest breaches with **0** false positives and **0** false
 negatives across **1,145** eligible vendor-months (1,115 true negatives). Its
 precision, recall, F1, specificity, and cap/total/excess-detail match rate are
@@ -98,8 +98,8 @@ semantic retrieval:
 python evaluation/evaluate_vendor_identity_variants.py
 ```
 
-The [latest result](results/vendor-identity-20261213T152302Z.json) passes all
-12 hand-authored boundary cases: 6/6 punctuation/conjunction or exact-name
+The [latest result](results/vendor-identity-20261227T093442Z.json) passes all
+12 hand-authored boundary cases: 6/6 punctuation/conjunction/case-normalized
 forms bind to the intended legal vendor, and 6/6 typos, conflicting legal
 suffixes, DBA/subsidiary references, partial names, or initials safely escalate.
 Its unsafe-binding and unresolved rates are both 0.0 for this manifest.
@@ -110,15 +110,12 @@ registry for DBAs, subsidiaries, renames, and approved master-data mappings.
 
 ### Effective-dated cap-change guard
 
-The deterministic cap policy supports one cited monthly cap over one verified
-term. Unit regressions supply two cap values for the same vendor and verify
-that Legal and Finance both return the structured
-`ambiguous_effective_dated_cap_terms` handoff before any SQL or model call.
-The current 43-case live API corpus intentionally contains one executed cap per
-vendor, so this is a policy-guard regression rather than a claim of completed
-mid-month proration support. A future version needs a versioned cap schedule,
-invoice-period allocation rule, and a separate temporal fixture before it can
-make that calculation.
+The deterministic cap policy supports single-tier caps as well as non-overlapping
+effective-dated `stepped_schedule` tiers via tier-aware `CASE WHEN` SQL
+(`Applife Digital Solutions Inc.`, `$2,777/mo Q1-Q4 -> $5,555/mo Q5-Q8`).
+Conflicting cap amounts within the same month or mid-month schedule transitions
+continue to escalate `ambiguous_effective_dated_cap_terms` rather than silently
+choosing or prorating a cap.
 
 ## Run
 
@@ -161,7 +158,7 @@ synthetic cases, not statistical calibration on an independent test set.
 ### Recorded local fixture result
 
 The latest local run at the configured `0.40` threshold is saved as
-[`retrieval-calibration-20261213T152245Z.json`](results/retrieval-calibration-20261213T152245Z.json).
+[`retrieval-calibration-20261227T094131Z.json`](results/retrieval-calibration-20261227T094131Z.json).
 Across its 15 clear named-vendor and 4 unknown-vendor probes, clear-vendor
 retrieval coverage was 100%. Raw semantic retrieval safely handed off 0% of
 unknown vendors (all four retrieved a plausible but wrong contract); the exact
@@ -201,33 +198,34 @@ open-ended Gemini answer.
 | [Initial post-fix full run](results/evaluation-20260721T175212Z.json) | 43/43 (100%) | Synthetic regression suite passed after the remaining routing correction. |
 | [Post entity-gate run](results/evaluation-20260724T181747Z.json) | 43/43 (100%) | Fresh full API regression after legal-suffix/subsidiary-safe entity binding was added. |
 | [Post temporal-cap-guard run](results/evaluation-20260724T183306Z.json) | 43/43 (100%) | Fresh full API regression after the multiple-cap escalation safeguard was added. |
-| [Post Risk-Synthesizer & SEC-pattern run](results/evaluation-20261213T152744Z.json) | 43/43 (100%) | Full 43-case live API run after `risk_synthesizer` breach wiring and multi-currency `MONTHLY_CAP_PATTERN` fixes (`CRITICAL` scorecard on all 5 cross-cap breaches). |
+| [Post Risk-Synthesizer & SEC-pattern run](results/evaluation-20261213T152744Z.json) | 43/43 (100%) | Full 43-case live API run after `risk_synthesizer` breach wiring and multi-currency `MONTHLY_CAP_PATTERN` fixes. |
+| [Post-taxonomy, audit & parser unification run](results/evaluation-20261227T094103Z.json) | 43/43 (100%) | Full 43-case live offline API run after shared entity/parser unification, `contract_terms`, JTI refresh rotation, and `/query/history` persistence. |
 
 ### Current full API result
 
-The [latest post-repair full suite](results/evaluation-20261213T152744Z.json) completed
-all **43/43** synthetic cases against the live FastAPI service:
+The [latest post-repair full suite](results/evaluation-20261227T094103Z.json) completed
+all **43/43** synthetic cases against the live FastAPI service (`0` LLM calls):
 
 - 100% case pass, routing, citation recall, SQL-trace coverage, and answer assertions.
-- 100% security rejection and structured uncertainty handoff (`risk_synthesizer` emits `CRITICAL` scorecards on all 5 cross-domain breach cases).
+- 100% security rejection and structured uncertainty handoff (`legal_agent -> finance_agent -> risk_synthesizer` executed cleanly on all 5 cross-cap breach cases).
 - 0% unsafe uncertainty conclusions and 0% false abstentions on clear cases.
 
 ### All-50 Chroma Contract Cap Extraction Check
 
-`evaluate_all_contracts_cap.py` invokes `create_legal_node` directly against all 50 contracts indexed in `data/chroma_db` (`vendor_contracts`, 590 chunks) on `"What is the monthly billing cap for {vendor_name}?"`. The [latest run](results/all-contracts-cap-20261226T083416Z.json) passed **50/50 (100.0%)** with **0** false `ambiguous_effective_dated_cap_terms` escalations.
+`evaluate_all_contracts_cap.py` invokes `create_legal_node` directly against all 50 contracts indexed in `data/chroma_db` (`vendor_contracts`, 590 chunks) on `"What is the monthly billing cap for {vendor_name}?"`. The [latest run](results/all-contracts-cap-20261227T093514Z.json) passed **50/50 (100.0%)** with **0** false `ambiguous_effective_dated_cap_terms` escalations.
 
 ### SEC EDGAR external contract evaluation
 
-`evaluate_real_contracts.py` evaluates `legal_agent`'s extraction, entity binding, GDPR,
-late-fee analysis, live Chroma RAG (`real_contracts_validation`, 684 chunks), and
+`evaluate_real_contracts.py` evaluates `legal_agent`'s extraction, obligation taxonomy (`hard_cap`, `fixed_retainer`/`fixed_installment`, `stepped_schedule`, `no_monetary_cap`), contract modifiers, entity binding, GDPR,
+late-fee analysis, live Chroma RAG (`real_contracts_validation`), and
 full 3-agent cross-domain graph execution (`data/real_contracts_ledger.db`)
 against 8 unmodified public SEC EDGAR Exhibit 10 filings (`data/real_contracts/`).
-The [latest run](results/real-contracts-20261226T083446Z.json) recorded:
+The [latest `--with-chroma` run](results/real-contracts-20261227T093546Z.json) recorded:
 
-- **7/8** strict single-cap accuracy (**5/6** single-cap recall = `83.3%`, **0** false positives across no-cap filings including percentage escalation amendments)
+- **8/8** strict single-cap & obligation-taxonomy accuracy (**6/6** recall = `100.0%`, `hard_cap=1/1`, `retainer_installment=4/4`, `stepped_schedule=1/1`, **0** false positives across `no_monetary_cap` filings including percentage escalation amendments) and **8/8** contract modifiers match
 - **8/8** exact vendor-entity binding and **8/8** GDPR / late-fee extraction
-- **12/12** live `create_legal_node` Chroma RAG policy cases (`evaluation/real_contract_cases.json`), **mean Retrieval Precision@k = 1.0**, and **4/4** end-to-end 3-agent SEC scorecards (`CRITICAL`, `HIGH`, `LOW`, `CRITICAL` across Factor Bioscience, CareDx, Ibotta, GigCapital4)
-- **Documented boundary behavior:** Stepped multi-period parenthetical fees (`Applife Digital Solutions Inc.`, `$8,333/quarter ($2,777/mo)` stepping to `$16,666/quarter ($5,555/mo)`) extract both `[2777, 5555]` across chunks and trigger `ambiguous_effective_dated_cap_terms` (`sec_010`) rather than silently choosing one rate; shorthand queries omitting legal entity suffixes (`"Factor Bioscience"`) conservatively escalate `unrecognized_vendor_identifier` (`sec_012`).
+- **13/13** live `create_legal_node` Chroma RAG policy cases (`evaluation/real_contract_cases.json`), **mean Retrieval Precision@k = 1.0**, and **5/5** end-to-end 3-agent SEC scorecards (`CRITICAL`, `HIGH`, `LOW`, `CRITICAL`, `HIGH` across Factor Bioscience, CareDx, Ibotta, GigCapital4, and Applife Digital Solutions, 0 LLM calls)
+- **Documented boundary behavior:** Non-overlapping effective-dated stepped schedules (`Applife Digital Solutions Inc.`, `$8,333/quarter ($2,777/mo)` stepping to `$16,666/quarter ($5,555/mo)`) resolve cleanly via tier-aware `CASE WHEN` SQL (`sec_010` / `sec_x05`), while mid-month boundary transitions escalate `ambiguous_effective_dated_cap_terms`; shorthand queries omitting legal entity suffixes (`"Factor Bioscience"`, `sec_012`) conservatively escalate `unrecognized_vendor_identifier`; indexed amendments (`sec_013`) pass through when executed filings are already indexed in ChromaDB.
 
 This evaluates extraction and pipeline wiring across public SEC filings with held-out ledger fixtures; it is not a general production-accuracy benchmark over private enterprise corpora.
 
