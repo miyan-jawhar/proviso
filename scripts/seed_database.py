@@ -11,9 +11,10 @@ import csv
 import json
 import os
 import sys
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
+from pwdlib import PasswordHash
 from sqlalchemy import (
     Column,
     Date,
@@ -23,12 +24,14 @@ from sqlalchemy import (
     MetaData,
     String,
     Table,
+    Text,
     create_engine,
     inspect,
     text,
 )
 
 DATA_DIR = Path(__file__).parent.parent / "data"
+CONTRACTS_METADATA_FILE = DATA_DIR / "contracts_metadata.json"
 VENDORS_CSV = DATA_DIR / "seed" / "vendors.csv"
 INVOICES_CSV = DATA_DIR / "seed" / "invoices.csv"
 REAL_METADATA_FILE = DATA_DIR / "real_contracts_metadata.json"
@@ -80,6 +83,49 @@ users_table = Table(
     Column("is_active", Integer, default=1),
 )
 
+contract_terms_table = Table(
+    "contract_terms", metadata,
+    Column("vendor_id", Integer, primary_key=True),
+    Column("vendor_name", String(255), nullable=False),
+    Column("filename", String(255)),
+    Column("contract_number", String(100)),
+    Column("contract_type", String(50), default="normal"),
+    Column("effective_date", String(20)),
+    Column("expiry_date", String(20)),
+    Column("monthly_cap", Float, default=0.0),
+    Column("currency", String(10), default="INR"),
+    Column("obligation_type", String(50), default="hard_cap"),
+    Column("contract_modifiers_json", Text),
+    Column("cap_tiers_json", Text),
+    Column("late_fee_pct", Float, default=0.0),
+    Column("include_gdpr", Integer, default=1),
+    Column("updated_at", String(50)),
+)
+
+refresh_tokens_table = Table(
+    "refresh_tokens", metadata,
+    Column("jti", String(64), primary_key=True),
+    Column("username", String(100), nullable=False),
+    Column("expires_at", String(50), nullable=False),
+    Column("revoked", Integer, default=0),
+    Column("created_at", String(50), nullable=False),
+)
+
+query_audit_logs_table = Table(
+    "query_audit_logs", metadata,
+    Column("audit_id", Integer, primary_key=True, autoincrement=True),
+    Column("username", String(100), nullable=False),
+    Column("query_text", String(2000), nullable=False),
+    Column("answer", Text, nullable=False),
+    Column("overall_severity", String(30)),
+    Column("cited_sources_json", Text),
+    Column("sql_queries_json", Text),
+    Column("agent_trace_json", Text),
+    Column("risk_scorecard_json", Text),
+    Column("review_escalations_json", Text),
+    Column("created_at", String(50), nullable=False),
+)
+
 
 def create_readonly_user(engine):
     """Create a read-only PostgreSQL user for the Finance Agent."""
@@ -106,14 +152,10 @@ def create_readonly_user(engine):
                 "GRANT USAGE ON SCHEMA public TO readonly_agent"
             ))
             conn.execute(text(
-                "GRANT SELECT ON ALL TABLES IN SCHEMA public TO readonly_agent"
-            ))
-            conn.execute(text(
-                "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
-                "GRANT SELECT ON TABLES TO readonly_agent"
+                "GRANT SELECT ON TABLE vendors, invoices, contract_terms TO readonly_agent"
             ))
             conn.commit()
-            print("  [+] Granted read-only permissions to readonly_agent")
+            print("  [+] Granted read-only permissions (vendors, invoices, contract_terms) to readonly_agent")
     except Exception as e:
         print(f"  [WARN] Read-only user setup: {e}")
 
@@ -156,22 +198,57 @@ def seed_data(engine):
             conn.execute(invoices_table.insert(), rows[i:i + batch_size])
     print(f"  [+] Seeded {len(rows)} invoices")
 
-    # Seed default admin user
-    from datetime import datetime
-    try:
-        # Hash: "admin123" — using a pre-computed hash for portability
-        # In production, use pwdlib to generate this
+    # Seed contract_terms from contracts_metadata.json so SQL analytics works without file joins
+    if CONTRACTS_METADATA_FILE.exists():
+        meta_records = json.loads(CONTRACTS_METADATA_FILE.read_text(encoding="utf-8"))
+        now_iso = datetime.now(timezone.utc).isoformat()
+        term_rows = [
+            {
+                "vendor_id": int(m["vendor_id"]),
+                "vendor_name": m["vendor_name"],
+                "filename": m.get("filename"),
+                "contract_number": m.get("contract_number"),
+                "contract_type": m.get("contract_type", "normal"),
+                "effective_date": m.get("effective_date"),
+                "expiry_date": m.get("expiry_date"),
+                "monthly_cap": float(m.get("monthly_cap") or 0),
+                "currency": "INR",
+                "obligation_type": "hard_cap",
+                "contract_modifiers_json": "{}",
+                "cap_tiers_json": json.dumps([{
+                    "monthly_cap": float(m.get("monthly_cap") or 0),
+                    "currency": "INR",
+                    "obligation_type": "hard_cap",
+                    "period_start": m.get("effective_date"),
+                    "period_end": m.get("expiry_date"),
+                }]),
+                "late_fee_pct": float(m.get("late_fee_pct") or 0),
+                "include_gdpr": 1 if m.get("include_gdpr", True) else 0,
+                "updated_at": now_iso,
+            }
+            for m in meta_records
+        ]
         with engine.begin() as conn:
-            conn.execute(users_table.insert(), [{
-                "username": "admin",
-                "hashed_password": "$argon2id$v=19$m=65536,t=3,p=4$placeholder_admin_hash",
-                "full_name": "System Administrator",
-                "role": "admin",
-                "is_active": 1,
-            }])
-        print("  [+] Seeded default admin user (admin / admin123)")
-    except Exception:
-        print("  [SKIP] Admin user already exists")
+            conn.execute(contract_terms_table.insert(), term_rows)
+        print(f"  [+] Seeded {len(term_rows)} contract_terms records")
+
+    # Seed default local demo admin only when SEED_DEMO_ADMIN is enabled
+    seed_demo = os.getenv("SEED_DEMO_ADMIN", "true").strip().lower() == "true"
+    if seed_demo:
+        try:
+            with engine.begin() as conn:
+                conn.execute(users_table.insert(), [{
+                    "username": "admin",
+                    "hashed_password": PasswordHash.recommended().hash("admin123"),
+                    "full_name": "System Administrator",
+                    "role": "admin",
+                    "is_active": 1,
+                }])
+            print("  [+] Seeded local demo admin user (admin / admin123)")
+        except Exception:
+            print("  [SKIP] Admin user already exists")
+    else:
+        print("  [SKIP] Demo admin seeding disabled (SEED_DEMO_ADMIN=false)")
 
 
 def _build_real_contract_rows(records: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -286,6 +363,13 @@ def main():
             print("Existing tables found; --reset supplied.")
             metadata.drop_all(engine)
             print("  [+] Dropped existing tables")
+        elif "--if-empty" in sys.argv:
+            with engine.connect() as conn:
+                count = conn.execute(text("SELECT COUNT(*) FROM vendors")).scalar() or 0
+            if count > 0:
+                print(f"  [SKIP] Database already seeded ({count} vendors).")
+                create_readonly_user(engine)
+                return
         else:
             print("Tables already exist. Drop and recreate? (y/n): ", end="")
             if input().strip().lower() == "y":

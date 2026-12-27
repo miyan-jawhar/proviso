@@ -1,10 +1,12 @@
 """
 Health & Analytics Routes
 ==========================
-Health check + dashboard data endpoints.
+Health check + live SQL dashboard data endpoints backed by SQL `contract_terms`
+with legacy `contracts_metadata.json` fallback when vendor names match.
 """
 
 import json
+from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -13,7 +15,7 @@ from sqlalchemy.pool import NullPool
 
 from app.config import DATA_DIR, get_settings
 from app.core.auth import get_current_user
-from app.core.cap_compliance import calculate_monthly_cap_records
+from app.core.cap_compliance import _resolve_tier_cap
 
 router = APIRouter(tags=["System"])
 
@@ -31,6 +33,66 @@ def _load_contract_metadata_map() -> dict[int, dict[str, Any]]:
     return {int(item["vendor_id"]): item for item in records if "vendor_id" in item}
 
 
+def _load_sql_contract_terms(conn) -> dict[int, dict[str, Any]]:
+    """Read ingested/seeded contract terms from SQL; degrade cleanly if table absent."""
+    try:
+        rows = conn.execute(text("""
+            SELECT vendor_id, vendor_name, filename, contract_number, contract_type,
+                   effective_date, expiry_date, monthly_cap, currency, obligation_type,
+                   contract_modifiers_json, cap_tiers_json, late_fee_pct, include_gdpr
+            FROM contract_terms
+        """)).mappings().all()
+    except Exception:
+        return {}
+
+    result: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        modifiers = {}
+        tiers = []
+        if row["contract_modifiers_json"]:
+            try:
+                modifiers = json.loads(row["contract_modifiers_json"])
+            except Exception:
+                modifiers = {}
+        if row["cap_tiers_json"]:
+            try:
+                tiers = json.loads(row["cap_tiers_json"])
+            except Exception:
+                tiers = []
+        result[int(row["vendor_id"])] = {
+            "vendor_id": int(row["vendor_id"]),
+            "vendor_name": row["vendor_name"],
+            "filename": row["filename"] or "Unknown",
+            "contract_number": row["contract_number"] or "Unknown",
+            "contract_type": row["contract_type"] or "uploaded",
+            "effective_date": row["effective_date"],
+            "expiry_date": row["expiry_date"],
+            "monthly_cap": float(row["monthly_cap"] or 0),
+            "currency": row["currency"] or "INR",
+            "obligation_type": row["obligation_type"] or "hard_cap",
+            "contract_modifiers": modifiers,
+            "cap_tiers": tiers,
+            "late_fee_pct": float(row["late_fee_pct"] or 0),
+            "include_gdpr": bool(row["include_gdpr"]),
+        }
+    return result
+
+
+def _merge_vendor_contract_meta(
+    vid: int,
+    vendor_name: str,
+    sql_terms: dict[int, dict[str, Any]],
+    file_meta_map: dict[int, dict[str, Any]],
+) -> dict[str, Any]:
+    """Prefer SQL `contract_terms` over static JSON; fall back only on matching vendor name."""
+    if vid in sql_terms:
+        return sql_terms[vid]
+    static_meta = file_meta_map.get(vid, {})
+    if static_meta.get("vendor_name") == vendor_name:
+        return static_meta
+    return {}
+
+
 def _readonly_engine(settings):
     options: dict[str, Any] = {"pool_pre_ping": True}
     if settings.database_readonly_url.startswith("sqlite"):
@@ -46,12 +108,13 @@ def _readonly_engine(settings):
 
 
 def _query_vendors_with_ledger() -> list[dict[str, Any]]:
-    """Join live SQL vendor + invoice aggregates with indexed contract metadata."""
+    """Join live SQL vendor + invoice aggregates with SQL/fallback contract terms."""
     settings = get_settings()
-    contracts = _load_contract_metadata_map()
+    file_contracts = _load_contract_metadata_map()
     engine = _readonly_engine(settings)
     try:
         with engine.connect() as conn:
+            sql_terms = _load_sql_contract_terms(conn)
             vendor_rows = conn.execute(text("""
                 SELECT
                     v.vendor_id,
@@ -74,7 +137,7 @@ def _query_vendors_with_ledger() -> list[dict[str, Any]]:
     merged: list[dict[str, Any]] = []
     for row in vendor_rows:
         vid = int(row["vendor_id"])
-        meta = contracts.get(vid, {})
+        meta = _merge_vendor_contract_meta(vid, row["vendor_name"], sql_terms, file_contracts)
         merged.append({
             "vendor_id": vid,
             "vendor_name": row["vendor_name"],
@@ -88,6 +151,8 @@ def _query_vendors_with_ledger() -> list[dict[str, Any]]:
             "effective_date": meta.get("effective_date"),
             "expiry_date": meta.get("expiry_date"),
             "monthly_cap": meta.get("monthly_cap", 0),
+            "currency": meta.get("currency", "INR"),
+            "obligation_type": meta.get("obligation_type", "hard_cap"),
             "late_fee_pct": meta.get("late_fee_pct", 0),
             "has_gdpr": meta.get("include_gdpr", True),
             "include_gdpr": meta.get("include_gdpr", True),
@@ -106,8 +171,6 @@ def _reasoning_status(settings) -> dict:
         configured = bool(settings.openai_api_key)
         execution = "hosted"
     elif provider == "ollama":
-        # A configured model does not prove the local Ollama service is running;
-        # the endpoint intentionally reports configuration, not a network probe.
         configured = bool(settings.ollama_model)
         execution = "local"
     else:
@@ -153,7 +216,7 @@ async def health_check():
 
 @router.get("/analytics/compliance")
 async def compliance_metrics(current_user: dict = Depends(get_current_user)):
-    """Return compliance metrics from live ledger vendors and contract metadata."""
+    """Return compliance metrics from live ledger vendors and contract terms."""
     contracts = _query_vendors_with_ledger()
     total = len(contracts)
     gdpr_ok = sum(1 for c in contracts if c.get("include_gdpr", True))
@@ -171,7 +234,7 @@ async def compliance_metrics(current_user: dict = Depends(get_current_user)):
 
 @router.get("/analytics/vendors")
 async def vendor_summary(current_user: dict = Depends(get_current_user)):
-    """Return vendor risk summary backed by SQL ledger + contract metadata."""
+    """Return vendor risk summary backed by SQL ledger + contract terms."""
     return _query_vendors_with_ledger()
 
 
@@ -187,7 +250,7 @@ async def cost_anomalies(current_user: dict = Depends(get_current_user)):
         if not c.get("include_gdpr", True):
             issues.append("Missing GDPR clause")
         if c.get("contract_type") == "low_cap":
-            issues.append(f"Low monthly cap: INR {c['monthly_cap']:,}")
+            issues.append(f"Low monthly cap: {c.get('currency', 'INR')} {c['monthly_cap']:,}")
 
         if issues:
             anomalies.append({
@@ -206,22 +269,28 @@ async def cost_overview(
     sample_limit: int = Query(default=2000, ge=100, le=10000),
     current_user: dict = Depends(get_current_user),
 ):
-    """Return live SQL invoice totals, monthly trends, duplicates, and cap breaches."""
+    """Return SQL-aggregated invoice totals, monthly trends, duplicates, and cap breaches."""
     settings = get_settings()
-    contracts_map = _load_contract_metadata_map()
+    file_contracts = _load_contract_metadata_map()
     engine = _readonly_engine(settings)
+    is_sqlite = engine.dialect.name == "sqlite"
+    month_expr = (
+        "strftime('%Y-%m', i.invoice_date)"
+        if is_sqlite
+        else "TO_CHAR(DATE_TRUNC('month', i.invoice_date), 'YYYY-MM')"
+    )
     try:
         with engine.connect() as conn:
+            sql_terms = _load_sql_contract_terms(conn)
+            vendors_rows = conn.execute(
+                text("SELECT vendor_id, vendor_name FROM vendors ORDER BY vendor_id")
+            ).mappings().all()
+
             status_rows = conn.execute(text("""
                 SELECT payment_status, COALESCE(SUM(amount_due), 0) AS total_amount
                 FROM invoices GROUP BY payment_status
             """)).mappings().all()
 
-            month_expr = (
-                "strftime('%Y-%m', i.invoice_date)"
-                if engine.dialect.name == "sqlite"
-                else "TO_CHAR(DATE_TRUNC('month', i.invoice_date), 'YYYY-MM')"
-            )
             monthly_rows = conn.execute(text(f"""
                 SELECT {month_expr} AS month, i.payment_status, SUM(i.amount_due) AS amount_due
                 FROM invoices AS i
@@ -229,10 +298,52 @@ async def cost_overview(
                 ORDER BY month
             """)).mappings().all()
 
-            invoice_rows = conn.execute(text("""
-                SELECT i.invoice_id, i.vendor_id, i.invoice_date, i.amount_due, i.payment_status
-                FROM invoices AS i
-            """)).mappings().all()
+            # Aggregate monthly totals per contract-valid vendor strictly in SQL
+            monthly_records: list[dict[str, Any]] = []
+            for vrow in vendors_rows:
+                vid = int(vrow["vendor_id"])
+                vname = str(vrow["vendor_name"])
+                meta = _merge_vendor_contract_meta(vid, vname, sql_terms, file_contracts)
+                eff = meta.get("effective_date")
+                exp = meta.get("expiry_date")
+                cap_val = meta.get("monthly_cap")
+                if not eff or not exp or cap_val is None or float(cap_val) <= 0:
+                    continue
+                eff_param = eff if is_sqlite else date.fromisoformat(str(eff)[:10])
+                exp_param = exp if is_sqlite else date.fromisoformat(str(exp)[:10])
+                agg_rows = conn.execute(
+                    text(f"""
+                        SELECT {month_expr} AS invoice_month,
+                               COUNT(*) AS invoice_count,
+                               SUM(i.amount_due) AS monthly_invoiced
+                        FROM invoices AS i
+                        WHERE i.vendor_id = :vid
+                          AND i.invoice_date BETWEEN :eff AND :exp
+                        GROUP BY {month_expr}
+                        ORDER BY invoice_month
+                    """),
+                    {"vid": vid, "eff": eff_param, "exp": exp_param},
+                ).mappings().all()
+                contract_spec = {
+                    "monthly_cap": float(cap_val),
+                    "cap_tiers": meta.get("cap_tiers") or [],
+                }
+                for arow in agg_rows:
+                    month_str = str(arow["invoice_month"])
+                    month_mid = date.fromisoformat(f"{month_str}-15")
+                    eff_cap = _resolve_tier_cap(contract_spec, month_mid)
+                    monthly_invoiced = round(float(arow["monthly_invoiced"] or 0.0), 2)
+                    excess = round(max(monthly_invoiced - eff_cap, 0.0), 2)
+                    monthly_records.append({
+                        "vendor_id": vid,
+                        "vendor_name": vname,
+                        "month": month_str,
+                        "monthly_cap": eff_cap,
+                        "monthly_invoiced": monthly_invoiced,
+                        "excess": excess,
+                        "invoice_count": int(arow["invoice_count"] or 0),
+                        "is_breach": excess > 0,
+                    })
 
             dup_rows = conn.execute(text("""
                 SELECT v.vendor_name, i.invoice_date, i.amount_due, COUNT(*) AS occurrences
@@ -257,28 +368,6 @@ async def cost_overview(
 
     status_totals = {str(r["payment_status"]): round(float(r["total_amount"] or 0), 2) for r in status_rows}
     total_spend = round(sum(status_totals.values()), 2)
-
-    contracts = [
-        {
-            "vendor_id": vid,
-            "vendor_name": meta["vendor_name"],
-            "monthly_cap": meta["monthly_cap"],
-            "effective_date": meta["effective_date"],
-            "expiry_date": meta["expiry_date"],
-        }
-        for vid, meta in contracts_map.items()
-        if meta.get("effective_date") and meta.get("expiry_date") and meta.get("monthly_cap") is not None
-    ]
-    invoices = [
-        {
-            "invoice_id": int(r["invoice_id"]),
-            "vendor_id": int(r["vendor_id"]),
-            "invoice_date": str(r["invoice_date"])[:10],
-            "amount_due": float(r["amount_due"]),
-        }
-        for r in invoice_rows
-    ]
-    monthly_records = calculate_monthly_cap_records(invoices, contracts)
 
     avg_by_vendor: dict[int, float] = {}
     vendor_totals: dict[int, float] = {}

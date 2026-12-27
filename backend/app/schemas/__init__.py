@@ -71,6 +71,7 @@ class QueryResponse(BaseModel):
     error_log: list[str] = []
     review_escalations: list[ReviewEscalation] = []
     risk_scorecard: Optional[RiskScorecard] = None
+    audit_id: Optional[int] = None
 
 
 # ── Feedback Schemas ───────────────────────────────────────────────

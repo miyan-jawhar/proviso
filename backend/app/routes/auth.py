@@ -1,10 +1,10 @@
 """
 Auth Routes
 =============
-User registration, login (JWT), and token refresh endpoints.
+User registration, login (JWT), token refresh with JTI rotation, and demo-session endpoints.
 """
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import text
@@ -24,6 +24,36 @@ from app.core.rate_limit import limiter
 from app.schemas import TokenRefresh, TokenResponse, UserLogin, UserRegister
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+
+async def _issue_and_persist_tokens(db: AsyncSession, username: str, role: str, *, access_minutes: int | None = None) -> TokenResponse:
+    """Create access + refresh JWTs and record the refresh JTI for one-time rotation."""
+    settings = get_settings()
+    delta = timedelta(minutes=access_minutes) if access_minutes is not None else None
+    access = create_access_token({"sub": username, "role": role}, expires_delta=delta)
+    refresh = create_refresh_token({"sub": username})
+    refresh_payload = decode_token(refresh, expected_type="refresh")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    exp_ts = refresh_payload.get("exp")
+    exp_iso = (
+        datetime.fromtimestamp(float(exp_ts), tz=timezone.utc).isoformat()
+        if isinstance(exp_ts, (int, float))
+        else (datetime.now(timezone.utc) + timedelta(days=settings.refresh_token_expire_days)).isoformat()
+    )
+    await db.execute(
+        text("""
+            INSERT INTO refresh_tokens (jti, username, expires_at, revoked, created_at)
+            VALUES (:jti, :username, :expires_at, 0, :created_at)
+        """),
+        {
+            "jti": str(refresh_payload["jti"]),
+            "username": username,
+            "expires_at": exp_iso,
+            "created_at": now_iso,
+        },
+    )
+    await db.commit()
+    return TokenResponse(access_token=access, refresh_token=refresh)
 
 
 @router.post("/register", response_model=TokenResponse, status_code=201)
@@ -47,9 +77,7 @@ async def register(request: Request, user: UserRegister, db: AsyncSession = Depe
             detail="Username already exists",
         )
 
-    access = create_access_token({"sub": user.username, "role": "analyst"})
-    refresh = create_refresh_token({"sub": user.username})
-    return TokenResponse(access_token=access, refresh_token=refresh)
+    return await _issue_and_persist_tokens(db, user.username, "analyst")
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -70,32 +98,69 @@ async def login(request: Request, credentials: UserLogin, db: AsyncSession = Dep
             detail="Invalid credentials",
         )
 
-    access = create_access_token({"sub": user["username"], "role": user["role"]})
-    refresh = create_refresh_token({"sub": user["username"]})
-    return TokenResponse(access_token=access, refresh_token=refresh)
+    return await _issue_and_persist_tokens(db, user["username"], user["role"])
 
 
 @router.post("/refresh", response_model=TokenResponse)
 @limiter.limit(lambda: f"{get_settings().auth_rate_limit_per_minute}/minute")
 async def refresh_token(request: Request, body: TokenRefresh, db: AsyncSession = Depends(get_db)):
-    """Exchange a refresh token for new access + refresh tokens."""
+    """Rotate a refresh token once and reject any reuse of a previously rotated token."""
     payload = decode_token(body.refresh_token, expected_type="refresh")
 
     username = payload.get("sub")
+    jti = payload.get("jti")
+    if not username or not jti:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+
+    stored = (await db.execute(
+        text("SELECT jti, username, revoked FROM refresh_tokens WHERE jti = :jti"),
+        {"jti": str(jti)},
+    )).mappings().first()
+    if stored is None or stored["username"] != username:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unknown refresh token")
+    if bool(stored["revoked"]):
+        # Token reuse detected: revoke all active refresh tokens for this user.
+        await db.execute(
+            text("UPDATE refresh_tokens SET revoked = 1 WHERE username = :username"),
+            {"username": username},
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has already been rotated or revoked",
+        )
+
+    consumed = await db.execute(
+        text("UPDATE refresh_tokens SET revoked = 1 WHERE jti = :jti AND revoked = 0"),
+        {"jti": str(jti)},
+    )
+    if consumed.rowcount == 0:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has already been rotated or revoked",
+        )
+
+    if username == "demo-reviewer":
+        settings = get_settings()
+        if not getattr(settings, "seed_demo_admin", False):
+            await db.commit()
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Demo session disabled.")
+        return await _issue_and_persist_tokens(db, "demo-reviewer", "analyst", access_minutes=15)
+
     user = (await db.execute(text("""
         SELECT username, role, is_active FROM users WHERE username = :username
     """), {"username": username})).mappings().first()
     if not user or not bool(user["is_active"]):
+        await db.commit()
         raise HTTPException(status_code=404, detail="User not found")
 
-    access = create_access_token({"sub": username, "role": user["role"]})
-    refresh = create_refresh_token({"sub": username})
-    return TokenResponse(access_token=access, refresh_token=refresh)
+    return await _issue_and_persist_tokens(db, username, user["role"])
 
 
 @router.post("/demo-session", response_model=TokenResponse)
 @limiter.limit(lambda: f"{get_settings().auth_rate_limit_per_minute}/minute")
-async def create_demo_session(request: Request):
+async def create_demo_session(request: Request, db: AsyncSession = Depends(get_db)):
     """Issue a short-lived analyst token strictly in explicit local-demo mode."""
     settings = get_settings()
     if not getattr(settings, "seed_demo_admin", False):
@@ -103,9 +168,4 @@ async def create_demo_session(request: Request):
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Demo session access is disabled.",
         )
-    access = create_access_token(
-        {"sub": "demo-reviewer", "role": "analyst"},
-        expires_delta=timedelta(minutes=15),
-    )
-    refresh = create_refresh_token({"sub": "demo-reviewer"})
-    return TokenResponse(access_token=access, refresh_token=refresh)
+    return await _issue_and_persist_tokens(db, "demo-reviewer", "analyst", access_minutes=15)

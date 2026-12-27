@@ -1,27 +1,71 @@
-"""Local durable storage for Proviso identities and feedback.
+"""Local and Docker durable storage for Proviso tables, identities, audit logs, and read-only role."""
 
-The prototype deliberately keeps its default runtime local: the same
-SQLite ledger used for invoices also persists application users and feedback.
-The schema helper supports PostgreSQL as the optional Docker profile.
-"""
+from __future__ import annotations
+
+import logging
+import re
 
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 
 from app.config import get_settings
 from app.core.auth import hash_password
 from app.core.database import get_engine
 
+logger = logging.getLogger("proviso.persistence")
+
 _DEMO_ADMIN_USERNAME = "admin"
 _PLACEHOLDER_ADMIN_HASH = "$argon2id$v=19$m=65536,t=3,p=4$placeholder_admin_hash"
 
 
-async def ensure_persistence_schema(settings=None) -> None:
-    """Create or migrate the small auth/feedback schema and seed demo admin.
+async def _ensure_postgres_readonly_role(connection, settings) -> None:
+    """Idempotently provision the read-only PostgreSQL role used by Finance/Analytics."""
+    readonly_url = getattr(settings, "database_readonly_url", "")
+    if not readonly_url.startswith("postgresql"):
+        return
+    try:
+        parsed_ro = make_url(readonly_url)
+        parsed_main = make_url(settings.database_url)
+    except Exception:
+        return
 
-    This is intentionally idempotent so local startup does not require a
-    separate migration service. Production deployments should replace this
-    helper with managed migrations and an external identity provider.
-    """
+    ro_user = parsed_ro.username
+    ro_pass = parsed_ro.password or "readonly_changeme"
+    db_name = parsed_main.database or "enterprise_ledger"
+    if not ro_user or ro_user == parsed_main.username:
+        return
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ro_user):
+        return
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", db_name):
+        return
+
+    escaped_pass = ro_pass.replace("'", "''")
+    try:
+        exists = (
+            await connection.execute(
+                text("SELECT 1 FROM pg_roles WHERE rolname = :rolname"),
+                {"rolname": ro_user},
+            )
+        ).first()
+        if exists is None:
+            await connection.execute(
+                text(f"CREATE ROLE {ro_user} WITH LOGIN PASSWORD '{escaped_pass}'")
+            )
+        else:
+            await connection.execute(
+                text(f"ALTER ROLE {ro_user} WITH PASSWORD '{escaped_pass}'")
+            )
+        await connection.execute(text(f"GRANT CONNECT ON DATABASE {db_name} TO {ro_user}"))
+        await connection.execute(text(f"GRANT USAGE ON SCHEMA public TO {ro_user}"))
+        await connection.execute(
+            text(f"GRANT SELECT ON TABLE vendors, invoices, contract_terms TO {ro_user}")
+        )
+    except Exception as exc:
+        logger.warning("Could not provision PostgreSQL read-only role '%s': %s", ro_user, exc)
+
+
+async def ensure_persistence_schema(settings=None) -> None:
+    """Create or migrate auth, feedback, ledger, contract_terms, refresh_tokens, and audit logs."""
     settings = settings or get_settings()
     engine = get_engine(settings)
     dialect = engine.dialect.name
@@ -50,6 +94,67 @@ async def ensure_persistence_schema(settings=None) -> None:
                         created_at VARCHAR(50) NOT NULL
                     )
                 """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS vendors (
+                        vendor_id INTEGER PRIMARY KEY,
+                        vendor_name VARCHAR(255) NOT NULL,
+                        country VARCHAR(100) NOT NULL,
+                        risk_tier VARCHAR(20) NOT NULL
+                    )
+                """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS invoices (
+                        invoice_id INTEGER PRIMARY KEY,
+                        vendor_id INTEGER NOT NULL,
+                        invoice_date DATE NOT NULL,
+                        amount_due FLOAT NOT NULL,
+                        payment_status VARCHAR(20) NOT NULL
+                    )
+                """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS contract_terms (
+                        vendor_id INTEGER PRIMARY KEY,
+                        vendor_name VARCHAR(255) NOT NULL,
+                        filename VARCHAR(255),
+                        contract_number VARCHAR(100),
+                        contract_type VARCHAR(50) NOT NULL DEFAULT 'normal',
+                        effective_date VARCHAR(20),
+                        expiry_date VARCHAR(20),
+                        monthly_cap FLOAT NOT NULL DEFAULT 0,
+                        currency VARCHAR(10) NOT NULL DEFAULT 'INR',
+                        obligation_type VARCHAR(50) NOT NULL DEFAULT 'hard_cap',
+                        contract_modifiers_json TEXT,
+                        cap_tiers_json TEXT,
+                        late_fee_pct FLOAT NOT NULL DEFAULT 0,
+                        include_gdpr INTEGER NOT NULL DEFAULT 1,
+                        updated_at VARCHAR(50)
+                    )
+                """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS refresh_tokens (
+                        jti VARCHAR(64) PRIMARY KEY,
+                        username VARCHAR(100) NOT NULL,
+                        expires_at VARCHAR(50) NOT NULL,
+                        revoked INTEGER NOT NULL DEFAULT 0,
+                        created_at VARCHAR(50) NOT NULL
+                    )
+                """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS query_audit_logs (
+                        audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        username VARCHAR(100) NOT NULL,
+                        query_text VARCHAR(2000) NOT NULL,
+                        answer TEXT NOT NULL,
+                        overall_severity VARCHAR(30),
+                        cited_sources_json TEXT,
+                        sql_queries_json TEXT,
+                        agent_trace_json TEXT,
+                        risk_scorecard_json TEXT,
+                        review_escalations_json TEXT,
+                        created_at VARCHAR(50) NOT NULL
+                    )
+                """))
+
                 user_columns = {
                     row["name"]
                     for row in (await connection.execute(text("PRAGMA table_info(users)"))).mappings()
@@ -88,12 +193,73 @@ async def ensure_persistence_schema(settings=None) -> None:
                         created_at VARCHAR(50) NOT NULL
                     )
                 """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS vendors (
+                        vendor_id INTEGER PRIMARY KEY,
+                        vendor_name VARCHAR(255) NOT NULL,
+                        country VARCHAR(100) NOT NULL,
+                        risk_tier VARCHAR(20) NOT NULL
+                    )
+                """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS invoices (
+                        invoice_id INTEGER PRIMARY KEY,
+                        vendor_id INTEGER NOT NULL REFERENCES vendors(vendor_id),
+                        invoice_date DATE NOT NULL,
+                        amount_due FLOAT NOT NULL,
+                        payment_status VARCHAR(20) NOT NULL
+                    )
+                """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS contract_terms (
+                        vendor_id INTEGER PRIMARY KEY,
+                        vendor_name VARCHAR(255) NOT NULL,
+                        filename VARCHAR(255),
+                        contract_number VARCHAR(100),
+                        contract_type VARCHAR(50) NOT NULL DEFAULT 'normal',
+                        effective_date VARCHAR(20),
+                        expiry_date VARCHAR(20),
+                        monthly_cap FLOAT NOT NULL DEFAULT 0,
+                        currency VARCHAR(10) NOT NULL DEFAULT 'INR',
+                        obligation_type VARCHAR(50) NOT NULL DEFAULT 'hard_cap',
+                        contract_modifiers_json TEXT,
+                        cap_tiers_json TEXT,
+                        late_fee_pct FLOAT NOT NULL DEFAULT 0,
+                        include_gdpr INTEGER NOT NULL DEFAULT 1,
+                        updated_at VARCHAR(50)
+                    )
+                """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS refresh_tokens (
+                        jti VARCHAR(64) PRIMARY KEY,
+                        username VARCHAR(100) NOT NULL,
+                        expires_at VARCHAR(50) NOT NULL,
+                        revoked INTEGER NOT NULL DEFAULT 0,
+                        created_at VARCHAR(50) NOT NULL
+                    )
+                """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS query_audit_logs (
+                        audit_id SERIAL PRIMARY KEY,
+                        username VARCHAR(100) NOT NULL,
+                        query_text VARCHAR(2000) NOT NULL,
+                        answer TEXT NOT NULL,
+                        overall_severity VARCHAR(30),
+                        cited_sources_json TEXT,
+                        sql_queries_json TEXT,
+                        agent_trace_json TEXT,
+                        risk_scorecard_json TEXT,
+                        review_escalations_json TEXT,
+                        created_at VARCHAR(50) NOT NULL
+                    )
+                """))
                 await connection.execute(text(
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active INTEGER NOT NULL DEFAULT 1"
                 ))
                 await connection.execute(text(
                     "ALTER TABLE feedback ADD COLUMN IF NOT EXISTS username VARCHAR(100)"
                 ))
+                await _ensure_postgres_readonly_role(connection, settings)
 
             if getattr(settings, "seed_demo_admin", True):
                 existing = (await connection.execute(text("""

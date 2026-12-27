@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
+import json
 import re
-from datetime import date
+import threading
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +23,7 @@ from app.agents.legal_agent import invalidate_vendor_inventory_cache
 from app.config import get_settings
 from app.core.auth import get_current_user
 from app.core.contract_parser import extract_contract_dates, summarize_contract_preview
+from app.core.entity_matching import vendor_name_profile
 from app.core.rate_limit import limiter
 from app.schemas import ContractIngestResponse, InvoiceUploadResponse
 
@@ -28,9 +32,18 @@ router = APIRouter(tags=["Ingestion"])
 _MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 _ALLOWED_STATUSES = {"PAID", "PENDING", "OVERDUE"}
 
+_vectorstore_cache = None
+_vectorstore_lock = threading.Lock()
+_ingest_db_lock = threading.Lock()
+
 
 def _get_vectorstore():
-    return _build_vectorstore()
+    global _vectorstore_cache
+    if _vectorstore_cache is None:
+        with _vectorstore_lock:
+            if _vectorstore_cache is None:
+                _vectorstore_cache = _build_vectorstore()
+    return _vectorstore_cache
 
 
 def _sync_engine(settings):
@@ -77,15 +90,38 @@ def _ensure_ledger_schema(conn, dialect: str) -> None:
                 payment_status VARCHAR(20) NOT NULL
             )
         """))
+    conn.execute(text("""
+        CREATE TABLE IF NOT EXISTS contract_terms (
+            vendor_id INTEGER PRIMARY KEY,
+            vendor_name VARCHAR(255) NOT NULL,
+            filename VARCHAR(255),
+            contract_number VARCHAR(100),
+            contract_type VARCHAR(50) NOT NULL DEFAULT 'normal',
+            effective_date VARCHAR(20),
+            expiry_date VARCHAR(20),
+            monthly_cap FLOAT NOT NULL DEFAULT 0,
+            currency VARCHAR(10) NOT NULL DEFAULT 'INR',
+            obligation_type VARCHAR(50) NOT NULL DEFAULT 'hard_cap',
+            contract_modifiers_json TEXT,
+            cap_tiers_json TEXT,
+            late_fee_pct FLOAT NOT NULL DEFAULT 0,
+            include_gdpr INTEGER NOT NULL DEFAULT 1,
+            updated_at VARCHAR(50)
+        )
+    """))
 
 
-def _get_or_create_vendor(conn, vendor_name: str, country: str = "Unknown", risk_tier: str = "MEDIUM") -> int:
-    row = conn.execute(
-        text("SELECT vendor_id FROM vendors WHERE vendor_name = :name"),
-        {"name": vendor_name},
-    ).fetchone()
-    if row is not None:
-        return int(row[0])
+def _get_or_create_vendor(
+    conn, vendor_name: str, country: str = "Unknown", risk_tier: str = "MEDIUM"
+) -> tuple[int, str]:
+    rows = conn.execute(text("SELECT vendor_id, vendor_name FROM vendors")).fetchall()
+    target_profile = vendor_name_profile(vendor_name)
+    for existing_id, existing_name in rows:
+        if existing_name == vendor_name:
+            return int(existing_id), str(existing_name)
+        if target_profile[0] and vendor_name_profile(str(existing_name)) == target_profile:
+            return int(existing_id), str(existing_name)
+
     next_id = int(conn.execute(text("SELECT COALESCE(MAX(vendor_id), 0) + 1 FROM vendors")).scalar() or 1)
     conn.execute(
         text("""
@@ -94,7 +130,85 @@ def _get_or_create_vendor(conn, vendor_name: str, country: str = "Unknown", risk
         """),
         {"vid": next_id, "vname": vendor_name, "country": country, "risk_tier": risk_tier},
     )
-    return next_id
+    return next_id, vendor_name
+
+
+def _upsert_contract_terms(
+    conn,
+    *,
+    vendor_id: int,
+    vendor_name: str,
+    filename: str,
+    effective_date: str | None,
+    expiry_date: str | None,
+    currency: str,
+    preview: dict[str, Any],
+) -> None:
+    caps = preview.get("extracted_caps") or []
+    primary_cap = float(caps[-1]["amount"]) if caps else 0.0
+    cap_currency = (caps[0].get("currency") if caps else None) or currency.upper()
+    obligation_type = str(preview.get("obligation_type", "no_monetary_cap"))
+    contract_type = "stepped_schedule" if obligation_type == "stepped_schedule" else (
+        "high_penalty" if float(preview.get("late_fee_pct") or 0) > 10 else (
+            "missing_gdpr" if not preview.get("has_gdpr", True) else "uploaded"
+        )
+    )
+    tiers_payload = [
+        {
+            "monthly_cap": float(c["amount"]),
+            "currency": c.get("currency", cap_currency),
+            "obligation_type": c.get("obligation_type", obligation_type),
+            "period_start": c.get("period_start") or effective_date,
+            "period_end": c.get("period_end") or expiry_date,
+        }
+        for c in caps
+    ]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    params = {
+        "vendor_id": vendor_id,
+        "vendor_name": vendor_name,
+        "filename": filename,
+        "contract_number": f"UPL-{vendor_id:04d}",
+        "contract_type": contract_type,
+        "effective_date": effective_date or None,
+        "expiry_date": expiry_date or None,
+        "monthly_cap": primary_cap,
+        "currency": cap_currency,
+        "obligation_type": obligation_type,
+        "contract_modifiers_json": json.dumps(preview.get("contract_modifiers") or {}),
+        "cap_tiers_json": json.dumps(tiers_payload),
+        "late_fee_pct": float(preview.get("late_fee_pct") or 0.0),
+        "include_gdpr": 1 if preview.get("has_gdpr", False) else 0,
+        "updated_at": now_iso,
+    }
+    conn.execute(
+        text("""
+            INSERT INTO contract_terms (
+                vendor_id, vendor_name, filename, contract_number, contract_type,
+                effective_date, expiry_date, monthly_cap, currency, obligation_type,
+                contract_modifiers_json, cap_tiers_json, late_fee_pct, include_gdpr, updated_at
+            ) VALUES (
+                :vendor_id, :vendor_name, :filename, :contract_number, :contract_type,
+                :effective_date, :expiry_date, :monthly_cap, :currency, :obligation_type,
+                :contract_modifiers_json, :cap_tiers_json, :late_fee_pct, :include_gdpr, :updated_at
+            )
+            ON CONFLICT(vendor_id) DO UPDATE SET
+                vendor_name = excluded.vendor_name,
+                filename = excluded.filename,
+                contract_type = excluded.contract_type,
+                effective_date = excluded.effective_date,
+                expiry_date = excluded.expiry_date,
+                monthly_cap = excluded.monthly_cap,
+                currency = excluded.currency,
+                obligation_type = excluded.obligation_type,
+                contract_modifiers_json = excluded.contract_modifiers_json,
+                cap_tiers_json = excluded.cap_tiers_json,
+                late_fee_pct = excluded.late_fee_pct,
+                include_gdpr = excluded.include_gdpr,
+                updated_at = excluded.updated_at
+        """),
+        params,
+    )
 
 
 def _infer_vendor_name(text_content: str, filename: str) -> str:
@@ -108,33 +222,16 @@ def _infer_vendor_name(text_content: str, filename: str) -> str:
     return stem or "Uploaded Vendor"
 
 
-@router.post("/contracts/ingest", response_model=ContractIngestResponse)
-@limiter.limit(lambda: f"{get_settings().rate_limit_per_minute}/minute")
-async def ingest_contract(
-    request: Request,
-    file: UploadFile = File(...),
-    vendor_name: str | None = Form(default=None),
-    currency: str = Form(default="USD"),
-    effective_date: str | None = Form(default=None),
-    expiry_date: str | None = Form(default=None),
-    current_user: dict = Depends(get_current_user),
-):
-    """Extract, parse, embed, and index an uploaded PDF or TXT contract."""
-    filename = Path(file.filename or "uploaded_contract.txt").name
-    ext = Path(filename).suffix.lower()
-    if ext not in {".pdf", ".txt"}:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only .pdf and .txt contract files are supported.",
-        )
-
-    raw = await file.read()
-    if not raw or len(raw) > _MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Contract file must be non-empty and under 10 MB.",
-        )
-
+def _ingest_contract_sync(
+    *,
+    raw: bytes,
+    filename: str,
+    ext: str,
+    vendor_name: str | None,
+    currency: str,
+    effective_date: str | None,
+    expiry_date: str | None,
+) -> ContractIngestResponse:
     pages: list[tuple[int, str]] = []
     if ext == ".pdf":
         try:
@@ -164,14 +261,38 @@ async def ingest_contract(
     eff = (effective_date or "").strip() or parsed_eff or ""
     exp = (expiry_date or "").strip() or parsed_exp or ""
 
+    risk_tier = (
+        "HIGH"
+        if (not preview.get("has_gdpr", True) or float(preview.get("late_fee_pct") or 0) > 10)
+        else ("MEDIUM" if preview.get("extracted_caps") else "LOW")
+    )
+    doc_type = "amendment" if "amendment" in filename.lower() or "amendment" in full_text[:400].lower() else "contract"
+
     settings = get_settings()
-    engine = _sync_engine(settings)
-    try:
-        with engine.begin() as conn:
-            _ensure_ledger_schema(conn, engine.dialect.name)
-            vendor_id = _get_or_create_vendor(conn, resolved_vendor)
-    finally:
-        engine.dispose()
+    with _ingest_db_lock:
+        engine = _sync_engine(settings)
+        try:
+            with engine.begin() as conn:
+                _ensure_ledger_schema(conn, engine.dialect.name)
+                vendor_id, canonical_vendor = _get_or_create_vendor(
+                    conn, resolved_vendor, risk_tier=risk_tier
+                )
+                conn.execute(
+                    text("UPDATE vendors SET risk_tier = :risk WHERE vendor_id = :vid"),
+                    {"risk": risk_tier, "vid": vendor_id},
+                )
+                _upsert_contract_terms(
+                    conn,
+                    vendor_id=vendor_id,
+                    vendor_name=canonical_vendor,
+                    filename=filename,
+                    effective_date=eff or None,
+                    expiry_date=exp or None,
+                    currency=currency,
+                    preview=preview,
+                )
+        finally:
+            engine.dispose()
 
     parent_splitter = RecursiveCharacterTextSplitter(
         chunk_size=1500, chunk_overlap=200, separators=["\n\n", "\n", ". ", " "]
@@ -190,10 +311,11 @@ async def ingest_contract(
                 ids.append(f"upload_{vendor_id}_{filename}_p{page_num}_par{pi}_ch{ci}")
                 metadatas.append({
                     "filename": filename,
-                    "vendor_name": resolved_vendor,
+                    "vendor_name": canonical_vendor,
                     "vendor_id": str(vendor_id),
                     "page_number": page_num,
                     "chunk_type": "child",
+                    "contract_type": doc_type,
                     "parent_text": parent_chunk[:1500],
                     "effective_date": eff,
                     "expiry_date": exp,
@@ -206,7 +328,7 @@ async def ingest_contract(
 
     return ContractIngestResponse(
         vendor_id=vendor_id,
-        vendor_name=resolved_vendor,
+        vendor_name=canonical_vendor,
         filename=filename,
         pages_extracted=len(pages),
         chunks_indexed=len(chunks),
@@ -214,6 +336,90 @@ async def ingest_contract(
         expiry_date=exp or None,
         extracted_caps=preview["extracted_caps"],
         has_stepped_or_conflicting_caps=preview["has_stepped_or_conflicting_caps"],
+    )
+
+
+def _upload_invoices_sync(parsed_rows: list[dict[str, Any]]) -> InvoiceUploadResponse:
+    settings = get_settings()
+    vendors_touched: set[str] = set()
+    with _ingest_db_lock:
+        engine = _sync_engine(settings)
+        is_sqlite = engine.dialect.name == "sqlite"
+        try:
+            with engine.begin() as conn:
+                _ensure_ledger_schema(conn, engine.dialect.name)
+                next_inv_id = int(
+                    conn.execute(text("SELECT COALESCE(MAX(invoice_id), 0) + 1 FROM invoices")).scalar() or 1
+                )
+                vendor_ids: dict[str, int] = {}
+                insert_payload: list[dict[str, Any]] = []
+                for item in parsed_rows:
+                    vname = item["vendor_name"]
+                    if vname not in vendor_ids:
+                        vid, canonical_name = _get_or_create_vendor(conn, vname)
+                        vendor_ids[vname] = vid
+                        vendors_touched.add(canonical_name)
+                    inv_dt = item["invoice_date"]
+                    insert_payload.append({
+                        "invoice_id": next_inv_id,
+                        "vendor_id": vendor_ids[vname],
+                        "invoice_date": inv_dt.isoformat() if is_sqlite else inv_dt,
+                        "amount_due": item["amount_due"],
+                        "payment_status": item["payment_status"],
+                    })
+                    next_inv_id += 1
+                conn.execute(
+                    text("""
+                        INSERT INTO invoices (invoice_id, vendor_id, invoice_date, amount_due, payment_status)
+                        VALUES (:invoice_id, :vendor_id, :invoice_date, :amount_due, :payment_status)
+                    """),
+                    insert_payload,
+                )
+        finally:
+            engine.dispose()
+
+    return InvoiceUploadResponse(
+        inserted_invoices=len(parsed_rows),
+        vendors_updated=sorted(vendors_touched),
+    )
+
+
+@router.post("/contracts/ingest", response_model=ContractIngestResponse)
+@limiter.limit(lambda: f"{get_settings().rate_limit_per_minute}/minute")
+async def ingest_contract(
+    request: Request,
+    file: UploadFile = File(...),
+    vendor_name: str | None = Form(default=None),
+    currency: str = Form(default="USD"),
+    effective_date: str | None = Form(default=None),
+    expiry_date: str | None = Form(default=None),
+    current_user: dict = Depends(get_current_user),
+):
+    """Extract, parse, embed, and index an uploaded PDF or TXT contract off the ASGI loop."""
+    filename = Path(file.filename or "uploaded_contract.txt").name
+    ext = Path(filename).suffix.lower()
+    if ext not in {".pdf", ".txt"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only .pdf and .txt contract files are supported.",
+        )
+
+    raw = await file.read()
+    if not raw or len(raw) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Contract file must be non-empty and under 10 MB.",
+        )
+
+    return await asyncio.to_thread(
+        _ingest_contract_sync,
+        raw=raw,
+        filename=filename,
+        ext=ext,
+        vendor_name=vendor_name,
+        currency=currency,
+        effective_date=effective_date,
+        expiry_date=expiry_date,
     )
 
 
@@ -225,7 +431,7 @@ async def upload_invoices(
     default_vendor_name: str | None = Form(default=None),
     current_user: dict = Depends(get_current_user),
 ):
-    """Validate and insert uploaded invoice CSV rows into the SQL ledger."""
+    """Validate and insert uploaded invoice CSV rows into the SQL ledger off the loop."""
     raw = await file.read()
     if not raw or len(raw) > _MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=400, detail="CSV file must be non-empty and under 10 MB.")
@@ -264,39 +470,4 @@ async def upload_invoices(
     if not parsed_rows:
         raise HTTPException(status_code=400, detail="Uploaded CSV contains no rows.")
 
-    settings = get_settings()
-    engine = _sync_engine(settings)
-    vendors_touched: set[str] = set()
-    try:
-        with engine.begin() as conn:
-            _ensure_ledger_schema(conn, engine.dialect.name)
-            next_inv_id = int(conn.execute(text("SELECT COALESCE(MAX(invoice_id), 0) + 1 FROM invoices")).scalar() or 1)
-            vendor_ids: dict[str, int] = {}
-            insert_payload: list[dict[str, Any]] = []
-            for item in parsed_rows:
-                vname = item["vendor_name"]
-                if vname not in vendor_ids:
-                    vendor_ids[vname] = _get_or_create_vendor(conn, vname)
-                    vendors_touched.add(vname)
-                insert_payload.append({
-                    "invoice_id": next_inv_id,
-                    "vendor_id": vendor_ids[vname],
-                    "invoice_date": item["invoice_date"],
-                    "amount_due": item["amount_due"],
-                    "payment_status": item["payment_status"],
-                })
-                next_inv_id += 1
-            conn.execute(
-                text("""
-                    INSERT INTO invoices (invoice_id, vendor_id, invoice_date, amount_due, payment_status)
-                    VALUES (:invoice_id, :vendor_id, :invoice_date, :amount_due, :payment_status)
-                """),
-                insert_payload,
-            )
-    finally:
-        engine.dispose()
-
-    return InvoiceUploadResponse(
-        inserted_invoices=len(parsed_rows),
-        vendors_updated=sorted(vendors_touched),
-    )
+    return await asyncio.to_thread(_upload_invoices_sync, parsed_rows)

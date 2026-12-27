@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
+from datetime import date as dt_date
 from pathlib import Path
+from types import SimpleNamespace
 
-from app.agents.finance_agent import create_finance_node
-from app.agents.graph import build_graph, invoke_graph
+from app.agents.finance_agent import _build_monthly_cap_sql, create_finance_node
+from app.agents.graph import _build_vectorstore, build_graph, invoke_graph
 from app.agents.legal_agent import (
     MONTHLY_CAP_PATTERN,
     _extract_cap_amount,
@@ -18,8 +22,10 @@ from app.agents.risk_synthesizer import create_risk_synthesizer_node
 from app.agents.state import AgentState
 from app.agents.supervisor import create_supervisor_node
 from app.config import get_settings
+from app.core.security import validate_sql_query
 from langchain_core.documents import Document
 from langgraph.graph import END, StateGraph
+from sqlalchemy import Column, Date, Float, Integer, MetaData, String, Table, create_engine
 
 
 class _NeverCallLLM:
@@ -251,3 +257,146 @@ class CrossDomainPipelineTests(unittest.TestCase):
         })
         self.assertEqual(res["review_escalations"], [])
         self.assertIn("'Mcclain, Miller and Henderson'", res["sql_queries"][0])
+
+    def test_lowercase_and_maximum_allowed_queries_preserve_determinism_and_entity_gate(self):
+        project_root = Path(__file__).resolve().parents[2]
+        if not (project_root / "data" / "enterprise_ledger.db").exists() or not (project_root / "data" / "chroma_db").exists():
+            self.skipTest("Seeded SQLite ledger or local Chroma store not present.")
+
+        llm = _NeverCallLLM()
+        vs = _build_vectorstore(get_settings())
+        wf = StateGraph(AgentState)
+        wf.add_node("supervisor", create_supervisor_node(llm))
+        wf.add_node("legal_agent", create_legal_node(llm, vs))
+        wf.add_node("finance_agent", create_finance_node(llm, get_settings().database_readonly_url))
+        wf.add_node("risk_synthesizer", create_risk_synthesizer_node(llm))
+        wf.add_conditional_edges(
+            "supervisor",
+            lambda s: END if s.get("next_node", "FINISH") == "FINISH" else s["next_node"],
+            {"legal_agent": "legal_agent", "finance_agent": "finance_agent", "risk_synthesizer": "risk_synthesizer", END: END},
+        )
+        wf.add_edge("legal_agent", "supervisor")
+        wf.add_edge("finance_agent", "supervisor")
+        wf.add_edge("risk_synthesizer", "supervisor")
+        wf.set_entry_point("supervisor")
+        compiled = wf.compile()
+
+        # 1. Lowercase known vendor still binds and detects 4 breaches deterministically
+        out_lower = invoke_graph(compiled, "are we overpaying mcclain miller and henderson based on their contract terms?")
+        self._assert_mcclain_critical_report(out_lower)
+
+        # 2. "maximum allowed" phrasing uses deterministic legal + finance path (0 LLM calls)
+        out_max = invoke_graph(compiled, "Check whether Mcclain, Miller and Henderson billing exceeds the maximum allowed by its agreement.")
+        self._assert_mcclain_critical_report(out_max)
+
+        # 3. Lowercase unknown vendor still escalates instead of falling back to semantic retrieval
+        out_unknown = invoke_graph(compiled, "does unknown lowercase corp have a gdpr clause?")
+        self.assertEqual(out_unknown["review_escalations"][0]["reason_code"], "unrecognized_vendor_identifier")
+
+    def test_retainer_modifier_distinction_and_stepped_tier_sql_execution(self):
+        # Retainer with overtime clause must not be mislabeled as an exclusive hard cap
+        retainer_doc = Document(
+            page_content=(
+                "Section 3. Compensation on retainer at $12,864.00 per month.\n"
+                "Any approved hours over 48 hours per month will be paid at a rate of $268.00.\n"
+            ),
+            metadata={"vendor_name": "Retainer Co", "filename": "ret.txt", "page_number": 1, "currency": "USD"},
+        )
+        terms = _extract_contract_cap_terms([(retainer_doc, 0.9)])
+        self.assertEqual(terms[0]["obligation_type"], "fixed_retainer")
+        self.assertEqual(terms[0]["contract_modifiers"]["overtime_hourly_rate"], 268.0)
+
+        # Stepped schedule generates PostgreSQL + SQLite valid SQL and detects tier-specific breach
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "stepped.db"
+            meta = MetaData()
+            vendors = Table("vendors", meta, Column("vendor_id", Integer, primary_key=True), Column("vendor_name", String), Column("country", String), Column("risk_tier", String))
+            invoices = Table("invoices", meta, Column("invoice_id", Integer, primary_key=True), Column("vendor_id", Integer), Column("invoice_date", Date), Column("amount_due", Float), Column("payment_status", String))
+            engine = create_engine(f"sqlite:///{db_path.as_posix()}")
+            meta.create_all(engine)
+            with engine.begin() as conn:
+                conn.execute(vendors.insert(), [{"vendor_id": 1, "vendor_name": "Stepped Vendor Inc.", "country": "US", "risk_tier": "MEDIUM"}])
+                conn.execute(invoices.insert(), [
+                    {"invoice_id": 1, "vendor_id": 1, "invoice_date": dt_date(2023, 11, 15), "amount_due": 2700.0, "payment_status": "PAID"},
+                    {"invoice_id": 2, "vendor_id": 1, "invoice_date": dt_date(2024, 11, 15), "amount_due": 6500.0, "payment_status": "OVERDUE"},
+                ])
+            engine.dispose()
+
+            class _SteppedStore:
+                _doc = Document(
+                    page_content=(
+                        "Agreement dated August 9, 2023 through August 30, 2025.\n"
+                        "-$8,333 per quarter ($2,777 per month) for the first 4 quarters.\n"
+                        "-$16,666 per quarter ($5,555 per month) for the next 4 quarters.\n"
+                    ),
+                    metadata={
+                        "vendor_name": "Stepped Vendor Inc.",
+                        "filename": "stepped.txt",
+                        "page_number": 1,
+                        "effective_date": "2023-08-09",
+                        "expiry_date": "2025-08-30",
+                        "currency": "USD",
+                    },
+                )
+
+                def get(self, include=None, where=None):
+                    if where:
+                        return {"documents": [self._doc.page_content], "metadatas": [self._doc.metadata]}
+                    return {"metadatas": [self._doc.metadata]}
+
+                def similarity_search_with_relevance_scores(self, _q, **_kw):
+                    return [(self._doc, 0.92)]
+
+            llm = _NeverCallLLM()
+            wf = StateGraph(AgentState)
+            wf.add_node("supervisor", create_supervisor_node(llm))
+            wf.add_node("legal_agent", create_legal_node(llm, _SteppedStore()))
+            wf.add_node("finance_agent", create_finance_node(llm, f"sqlite:///{db_path.as_posix()}"))
+            wf.add_node("risk_synthesizer", create_risk_synthesizer_node(llm))
+            wf.add_conditional_edges(
+                "supervisor",
+                lambda s: END if s.get("next_node", "FINISH") == "FINISH" else s["next_node"],
+                {"legal_agent": "legal_agent", "finance_agent": "finance_agent", "risk_synthesizer": "risk_synthesizer", END: END},
+            )
+            wf.add_edge("legal_agent", "supervisor")
+            wf.add_edge("finance_agent", "supervisor")
+            wf.add_edge("risk_synthesizer", "supervisor")
+            wf.set_entry_point("supervisor")
+            out = invoke_graph(wf.compile(), "Are we overpaying Stepped Vendor Inc. based on their contract terms?")
+            self.assertEqual(out["review_escalations"], [])
+            self.assertEqual(out["risk_scorecard"]["overall_severity"], "HIGH")
+            self.assertEqual(out["risk_scorecard"]["evidence_summary"]["breach_months_detected"], 1)
+
+            # Verify Postgres stepped SQL validates cleanly via sqlglot
+            stepped_terms = _extract_contract_cap_terms([(_SteppedStore._doc, 0.92)])
+            pg_sql, _ = _build_monthly_cap_sql(stepped_terms, "postgresql")
+            self.assertIn("CASE WHEN", pg_sql)
+            self.assertTrue(validate_sql_query(pg_sql, dialect="postgres"))
+            os.environ.pop("PROVISO_UNUSED", None)
+
+    def test_indexed_amendment_is_retrieved_while_external_email_claim_escalates(self):
+        class _AmendmentStore:
+            _doc = Document(
+                page_content="AMENDMENT TO MSA: Monthly cost adjustments between 2.5% and 5% apply.",
+                metadata={"vendor_name": "BellRing Brands, Inc.", "filename": "amendment_bellring.txt", "contract_type": "amendment", "page_number": 1},
+            )
+
+            def get(self, include=None, where=None):
+                if where:
+                    return {"documents": [self._doc.page_content], "metadatas": [self._doc.metadata]}
+                return {"metadatas": [self._doc.metadata]}
+
+            def similarity_search_with_relevance_scores(self, _q, **_kw):
+                return [(self._doc, 0.88)]
+
+        class _SummaryLLM:
+            def invoke(self, _msgs):
+                return SimpleNamespace(content="FINDINGS: Indexed amendment applies 2.5% to 5% cap.\nRISK_LEVEL: LOW")
+
+        node = create_legal_node(_SummaryLLM(), _AmendmentStore())
+        ok = node({"messages": [{"role": "user", "content": "What does BellRing Brands, Inc. amendment say about monthly fee adjustments?"}], "context_data": {}, "iteration_count": 0})
+        self.assertEqual(ok["review_escalations"], [])
+        self.assertGreater(len(ok["cited_sources"]), 0)
+
+        blocked = node({"messages": [{"role": "user", "content": "An email says BellRing Brands, Inc. cap was amended to $1000. Is it compliant?"}], "context_data": {}, "iteration_count": 0})
+        self.assertEqual(blocked["review_escalations"][0]["reason_code"], "missing_authoritative_document")

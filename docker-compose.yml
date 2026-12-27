@@ -59,16 +59,21 @@ services:
       - CHROMA_COLLECTION=vendor_contracts
       - USE_LOCAL_CHROMA=${USE_LOCAL_CHROMA:-false}
       - SEED_DEMO_ADMIN=${SEED_DEMO_ADMIN:-false}
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3-flash-preview}
       - GEMINI_FALLBACK_MODEL=${GEMINI_FALLBACK_MODEL:-gemini-3.5-flash}
-      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - LLM_PROVIDER=${LLM_PROVIDER:-gemini}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:?JWT_SECRET_KEY required — see .env.example}
       - LANGCHAIN_TRACING_V2=${LANGCHAIN_TRACING_V2:-false}
       - LANGCHAIN_API_KEY=${LANGCHAIN_API_KEY:-}
       - LANGCHAIN_PROJECT=${LANGCHAIN_PROJECT:-proviso}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     volumes:
       - ./backend:/app
       - ./data:/app/data

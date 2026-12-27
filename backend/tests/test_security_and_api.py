@@ -6,6 +6,7 @@ import asyncio
 import os
 import tempfile
 import unittest
+import warnings
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
@@ -240,15 +241,48 @@ class SecurityAndAnalyticsAPITests(unittest.TestCase):
             self.assertEqual(payload["expiry_date"], "2027-02-28")
             self.assertEqual(payload["extracted_caps"][0]["amount"], 20000)
 
-            inv = client.post(
-                "/invoices/upload",
-                files={"file": ("inv.csv", csv_bytes)},
-                headers=headers,
-            )
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", DeprecationWarning)
+                inv = client.post(
+                    "/invoices/upload",
+                    files={"file": ("inv.csv", csv_bytes)},
+                    headers=headers,
+                )
             self.assertEqual(inv.status_code, 200, inv.text)
             self.assertEqual(inv.json()["inserted_invoices"], 1)
+            sqlite_date_warnings = [w for w in caught if "default date adapter" in str(w.message)]
+            self.assertEqual(sqlite_date_warnings, [])
 
-            # Verify live 3-agent graph audits uploaded contract + invoices cleanly without metadata JSON
+            # Uploaded contract metadata must flow live into /analytics/vendors,
+            # /analytics/compliance, and /analytics/cost-overview (no split-brain).
+            vendors_resp = client.get("/analytics/vendors", headers=headers)
+            self.assertEqual(vendors_resp.status_code, 200)
+            uploaded_row = next(
+                (v for v in vendors_resp.json() if v["vendor_name"] == "Uploaded Cloud Corp"),
+                None,
+            )
+            self.assertIsNotNone(uploaded_row)
+            self.assertEqual(uploaded_row["monthly_cap"], 20000.0)
+            self.assertEqual(uploaded_row["effective_date"], "2025-03-01")
+            self.assertEqual(uploaded_row["expiry_date"], "2027-02-28")
+            self.assertEqual(uploaded_row["currency"], "USD")
+            self.assertFalse(uploaded_row["include_gdpr"])
+
+            comp_resp = client.get("/analytics/compliance", headers=headers)
+            self.assertEqual(comp_resp.status_code, 200)
+            self.assertEqual(comp_resp.json()["gdpr_missing"], 1)
+
+            overview_resp = client.get("/analytics/cost-overview", headers=headers)
+            self.assertEqual(overview_resp.status_code, 200)
+            uploaded_months = [
+                r for r in overview_resp.json()["monthly_vendor_records"]
+                if r["vendor_name"] == "Uploaded Cloud Corp"
+            ]
+            self.assertEqual(len(uploaded_months), 1)
+            self.assertTrue(uploaded_months[0]["is_breach"])
+            self.assertEqual(uploaded_months[0]["excess"], 6000.0)
+
+            # Verify live 3-agent graph audits uploaded contract + invoices and persists /query/history
             class _NoLLM:
                 def invoke(self, *_args, **_kwargs):
                     raise AssertionError("Should be deterministic")
@@ -269,9 +303,73 @@ class SecurityAndAnalyticsAPITests(unittest.TestCase):
             wf.add_edge("finance_agent", "supervisor")
             wf.add_edge("risk_synthesizer", "supervisor")
             wf.set_entry_point("supervisor")
-            out = invoke_graph(wf.compile(), "Are we overpaying Uploaded Cloud Corp based on their contract terms?")
+            compiled_wf = wf.compile()
+            out = invoke_graph(compiled_wf, "Are we overpaying Uploaded Cloud Corp based on their contract terms?")
             self.assertEqual(out["risk_scorecard"]["overall_severity"], "CRITICAL")
             self.assertEqual(out["risk_scorecard"]["evidence_summary"]["breach_months_detected"], 1)
+
+            with patch("app.routes.query._get_graph", return_value=compiled_wf):
+                q_resp = client.post(
+                    "/query",
+                    json={"query": "Are we overpaying Uploaded Cloud Corp based on their contract terms?"},
+                    headers=headers,
+                )
+            self.assertEqual(q_resp.status_code, 200)
+            self.assertIsNotNone(q_resp.json()["audit_id"])
+            hist_resp = client.get("/query/history", headers=headers)
+            self.assertEqual(hist_resp.status_code, 200)
+            self.assertEqual(len(hist_resp.json()["records"]), 1)
+            self.assertEqual(hist_resp.json()["records"][0]["overall_severity"], "CRITICAL")
+
+    def test_refresh_token_rotation_and_replay_rejection(self):
+        with TestClient(app) as client:
+            reg = client.post("/auth/register", json={
+                "username": "rotator",
+                "password": "secure-password",
+            })
+            self.assertEqual(reg.status_code, 201)
+            r1 = reg.json()["refresh_token"]
+
+            rotated = client.post("/auth/refresh", json={"refresh_token": r1})
+            self.assertEqual(rotated.status_code, 200)
+            r2 = rotated.json()["refresh_token"]
+            self.assertNotEqual(r1, r2)
+
+            # Replaying the consumed refresh token must fail (401) and revoke active session tokens
+            replay = client.post("/auth/refresh", json={"refresh_token": r1})
+            self.assertEqual(replay.status_code, 401)
+            after_reuse = client.post("/auth/refresh", json={"refresh_token": r2})
+            self.assertEqual(after_reuse.status_code, 401)
+
+    def test_postgres_readonly_role_bootstrap_sql(self):
+        from app.core.persistence import _ensure_postgres_readonly_role
+
+        executed: list[str] = []
+
+        class _FakeResult:
+            def __init__(self, first_val=None):
+                self._first = first_val
+
+            def first(self):
+                return self._first
+
+        class _FakeConn:
+            async def execute(self, stmt, _params=None):
+                sql = str(stmt)
+                executed.append(sql)
+                if "pg_roles" in sql:
+                    return _FakeResult(None)
+                return _FakeResult()
+
+        settings = get_settings().model_copy(update={
+            "database_url": "postgresql+asyncpg://postgres:pw@postgres:5432/enterprise_ledger",
+            "database_readonly_url": "postgresql+psycopg2://readonly_agent:ro_pw@postgres:5432/enterprise_ledger",
+        })
+        asyncio.run(_ensure_postgres_readonly_role(_FakeConn(), settings))
+        joined = "\n".join(executed)
+        self.assertIn("CREATE ROLE readonly_agent", joined)
+        self.assertIn("GRANT SELECT ON TABLE vendors, invoices, contract_terms TO readonly_agent", joined)
+        self.assertNotIn("users", joined)
 
     def test_postgres_dialect_sql_and_http_chroma_configuration(self):
         cap_sql, _ = _build_monthly_cap_sql([{
