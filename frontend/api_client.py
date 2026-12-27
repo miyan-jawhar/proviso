@@ -47,6 +47,42 @@ def activate_demo_session() -> bool:
     return False
 
 
+def authenticate_user(username: str, password: str) -> tuple[bool, str]:
+    """Authenticate against POST /auth/login and populate session state."""
+    try:
+        resp = requests.post(
+            f"{API_URL}/auth/login",
+            json={"username": username, "password": password},
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            st.session_state["auth_token"] = data["access_token"]
+            st.session_state["username"] = username
+            return True, ""
+        return False, f"Sign in failed ({resp.status_code})."
+    except requests.RequestException:
+        return False, "Backend API unavailable. Start FastAPI (`uvicorn app.main:app`)."
+
+
+def register_user(username: str, password: str, full_name: str = "") -> tuple[bool, str]:
+    """Register against POST /auth/register and populate session state."""
+    try:
+        resp = requests.post(
+            f"{API_URL}/auth/register",
+            json={"username": username, "password": password, "full_name": full_name or username},
+            timeout=10,
+        )
+        if resp.status_code == 201:
+            data = resp.json()
+            st.session_state["auth_token"] = data["access_token"]
+            st.session_state["username"] = username
+            return True, ""
+        return False, f"Registration failed ({resp.status_code}): {resp.text[:200]}"
+    except requests.RequestException:
+        return False, "Backend API unavailable. Start FastAPI (`uvicorn app.main:app`)."
+
+
 def render_inline_login(key_prefix: str = "page") -> bool:
     """Render an inline login box (plus 1-click sandbox access in demo mode)."""
     ensure_auth_state()
@@ -76,21 +112,24 @@ def render_inline_login(key_prefix: str = "page") -> bool:
             submitted = st.form_submit_button("Sign in", use_container_width=True)
 
         if submitted:
-            try:
-                resp = requests.post(
-                    f"{API_URL}/auth/login",
-                    json={"username": username, "password": password},
-                    timeout=10,
-                )
-                if resp.status_code == 200:
-                    data = resp.json()
-                    st.session_state["auth_token"] = data["access_token"]
-                    st.session_state["username"] = username
+            ok, err = authenticate_user(username, password)
+            if ok:
+                st.rerun()
+            else:
+                st.error(err)
+
+    with st.expander("Create account (when demo mode is disabled)", expanded=False):
+        with st.form(f"{key_prefix}_register_form"):
+            r_user = st.text_input("New Username", value="", placeholder="analyst", key=f"{key_prefix}_reg_u")
+            r_name = st.text_input("Full Name", value="", placeholder="Analyst User", key=f"{key_prefix}_reg_n")
+            r_pass = st.text_input("Password (min 6 chars)", type="password", value="", key=f"{key_prefix}_reg_p")
+            reg_submitted = st.form_submit_button("Register & Sign in", use_container_width=True)
+            if reg_submitted:
+                ok, err = register_user(r_user, r_pass, r_name)
+                if ok:
                     st.rerun()
                 else:
-                    st.error(f"Sign in failed ({resp.status_code}).")
-            except requests.RequestException:
-                st.error("Backend API unavailable. Start FastAPI (`uvicorn app.main:app`).")
+                    st.error(err)
     return False
 
 

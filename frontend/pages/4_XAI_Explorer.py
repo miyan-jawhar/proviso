@@ -176,15 +176,42 @@ with tab2:
 
 # ── Tab 3: Query History ──────────────────────────────────────────
 with tab3:
-    st.markdown("### 🗃️ Recent Queries & Agent Traces")
+    st.markdown("### 🗃️ Persisted Audit & Query History")
 
-    if "chat_history" in st.session_state and st.session_state.chat_history:
+    history_payload = api_get("/query/history", params={"limit": 50}) if st.session_state.get("auth_token") else None
+    persisted_records = (history_payload or {}).get("records", []) if isinstance(history_payload, dict) else []
+
+    if persisted_records:
+        for idx, rec in enumerate(persisted_records):
+            sev = rec.get("overall_severity") or "INFO"
+            q_preview = str(rec.get("query_text", ""))[:80]
+            with st.expander(f"[{sev}] {q_preview} · {str(rec.get('created_at', ''))[:19]}", expanded=(idx < 2)):
+                st.markdown(f"**Query:** {rec.get('query_text', '')}")
+                st.markdown(f"**Response:** {str(rec.get('answer', ''))[:1000]}")
+                if rec.get("risk_scorecard"):
+                    sc = rec["risk_scorecard"]
+                    st.caption(
+                        f"Severity: {sc.get('overall_severity', '?')} | "
+                        f"Method: {sc.get('synthesis_method', '?')}"
+                    )
+                if rec.get("sql_queries"):
+                    st.markdown("**SQL Queries:**")
+                    for q in rec["sql_queries"]:
+                        st.code(q, language="sql")
+                if rec.get("cited_sources"):
+                    st.markdown("**Sources:**")
+                    for s in rec["cited_sources"]:
+                        st.markdown(f"- {s.get('filename', '?')} p.{s.get('page_number', '?')}")
+                if rec.get("agent_trace"):
+                    st.markdown("**Agent Trace:**")
+                    for step in rec["agent_trace"]:
+                        st.caption(f"• **{step.get('agent', '?')}**: {str(step.get('action', ''))[:200]}")
+    elif "chat_history" in st.session_state and st.session_state.chat_history:
         for i, msg in enumerate(reversed(st.session_state.chat_history)):
             if msg["role"] == "user":
                 with st.expander(f"🧑‍💼 Query: {msg['content'][:80]}...", expanded=(i < 2)):
                     st.markdown(f"**Query:** {msg['content']}")
 
-                    # Find corresponding response
                     idx = len(st.session_state.chat_history) - 1 - i
                     if idx + 1 < len(st.session_state.chat_history):
                         resp = st.session_state.chat_history[idx + 1]
@@ -203,7 +230,7 @@ with tab3:
                                         st.markdown(f"- {s.get('filename', '?')} p.{s.get('page_number', '?')}")
                                 st.caption(f"Iterations: {meta.get('iterations', '?')}")
     else:
-        st.info("No queries yet. Go to the Chat page to start querying the agents.")
+        st.info("No queries recorded yet. Sign in and run an audit in Chat, Proof View, or Upload & Audit.")
 
 # ── Tab 4: Feedback Analytics ─────────────────────────────────────
 with tab4:

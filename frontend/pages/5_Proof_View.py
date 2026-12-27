@@ -53,9 +53,13 @@ selected_vendor = st.selectbox(
 
 contract = contracts_df.loc[contracts_df["vendor_name"] == selected_vendor].iloc[0]
 vendor_id = int(contract["vendor_id"])
-effective_date = pd.Timestamp(contract["effective_date"])
-expiry_date = pd.Timestamp(contract["expiry_date"])
-monthly_cap = float(contract["monthly_cap"])
+eff_raw = contract.get("effective_date")
+exp_raw = contract.get("expiry_date")
+effective_date = pd.Timestamp(eff_raw) if pd.notna(eff_raw) and eff_raw else None
+expiry_date = pd.Timestamp(exp_raw) if pd.notna(exp_raw) and exp_raw else None
+monthly_cap = float(contract.get("monthly_cap") or 0.0)
+currency_code = str(contract.get("currency") or "INR")
+currency_sym = {"USD": "$", "GBP": "£", "EUR": "€", "INR": "₹"}.get(currency_code, f"{currency_code} ")
 
 monthly = (
     monthly_all.loc[monthly_all["vendor_id"] == vendor_id].sort_values("month").copy()
@@ -108,8 +112,13 @@ with st.container(border=True):
     with evidence:
         st.markdown("**1. Contract evidence**")
         st.write(contract.get("filename", "Unknown"))
-        st.caption(f"{contract.get('contract_number', '?')} · {effective_date:%d %b %Y} to {expiry_date:%d %b %Y}")
-        st.caption(f"Indexed term: maximum monthly billing cap of ₹{monthly_cap:,.0f}.")
+        term_str = (
+            f"{effective_date:%d %b %Y} to {expiry_date:%d %b %Y}"
+            if effective_date is not None and expiry_date is not None
+            else "Contract dates unavailable"
+        )
+        st.caption(f"{contract.get('contract_number', '?')} · {term_str}")
+        st.caption(f"Indexed term: maximum monthly limit of {currency_sym}{monthly_cap:,.0f}.")
     with computation:
         st.markdown("**2. Constrained computation**")
         st.write(f"{total_valid_invoices:,} contract-valid invoices")
@@ -185,7 +194,8 @@ ORDER BY invoice_month;""",
     )
     st.code(
         f"Parameters: monthly_cap={monthly_cap:.2f}, vendor_id={vendor_id}, "
-        f"effective_date={effective_date.date()}, expiry_date={expiry_date.date()}",
+        f"effective_date={effective_date.date() if effective_date is not None else 'N/A'}, "
+        f"expiry_date={expiry_date.date() if expiry_date is not None else 'N/A'}",
         language="text",
     )
 
@@ -282,9 +292,10 @@ if _vendor_audit:
                 for dim in dims:
                     dim_sev = dim.get("severity", "?")
                     dim_icon = _sev_icons.get(dim_sev, "⚪")
-                    dcol1, dcol2 = st.columns([1.4, 3.6])
+                    dcol1, dcol2 = st.columns([1.8, 3.2])
                     with dcol1:
-                        st.metric(dim.get("dimension", "Risk"), f"{dim_icon} {dim_sev}")
+                        st.markdown(f"**{dim.get('dimension', 'Risk')}**")
+                        st.markdown(f"### {dim_icon} {dim_sev}")
                     with dcol2:
                         st.write(dim.get("finding", ""))
                         st.caption(f"Evidence: {dim.get('evidence_type', 'N/A')}")

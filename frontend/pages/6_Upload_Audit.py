@@ -38,11 +38,14 @@ headers = {"Authorization": f"Bearer {st.session_state['auth_token']}"}
 
 col_contract, col_invoices = st.columns(2)
 
+_MAX_CLIENT_BYTES = 10 * 1024 * 1024
+
 with col_contract:
     with st.container(border=True):
         st.subheader("1. Contract Ingestion (ChromaDB)")
+        st.caption("Backend enforces a 10 MB per-file upload limit.")
         uploaded_contract = st.file_uploader(
-            "Upload Vendor Contract (.pdf or .txt)",
+            "Upload Vendor Contract (.pdf or .txt, max 10 MB)",
             type=["pdf", "txt"],
             key="contract_uploader",
         )
@@ -53,7 +56,11 @@ with col_contract:
         )
         currency_choice = st.selectbox("Contract Currency", ["USD", "INR", "GBP", "EUR"], index=0)
 
-        if st.button("Index Contract into ChromaDB", type="primary", disabled=uploaded_contract is None):
+        oversize_contract = uploaded_contract is not None and len(uploaded_contract.getvalue()) > _MAX_CLIENT_BYTES
+        if oversize_contract:
+            st.error("Selected contract exceeds the 10 MB upload limit.")
+
+        if st.button("Index Contract into ChromaDB", type="primary", disabled=uploaded_contract is None or oversize_contract):
             with st.spinner("Extracting clauses, term dates, and embeddings..."):
                 try:
                     resp = requests.post(
@@ -105,8 +112,11 @@ with col_invoices:
             file_name="sample_invoices.csv",
             mime="text/csv",
         )
-        uploaded_csv = st.file_uploader("Upload Invoice CSV", type=["csv"], key="invoice_csv_uploader")
-        if st.button("Load Invoices into SQL Ledger", disabled=uploaded_csv is None):
+        uploaded_csv = st.file_uploader("Upload Invoice CSV (max 10 MB)", type=["csv"], key="invoice_csv_uploader")
+        oversize_csv = uploaded_csv is not None and len(uploaded_csv.getvalue()) > _MAX_CLIENT_BYTES
+        if oversize_csv:
+            st.error("Selected CSV exceeds the 10 MB upload limit.")
+        if st.button("Load Invoices into SQL Ledger", disabled=uploaded_csv is None or oversize_csv):
             with st.spinner("Validating and inserting invoice rows..."):
                 try:
                     resp = requests.post(

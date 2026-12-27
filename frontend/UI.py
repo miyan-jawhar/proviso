@@ -186,7 +186,12 @@ with st.sidebar:
             st.rerun()
     else:
         st.warning("Not authenticated")
-        from api_client import activate_demo_session, is_demo_mode_enabled
+        from api_client import (
+            activate_demo_session,
+            authenticate_user,
+            is_demo_mode_enabled,
+            register_user,
+        )
 
         if is_demo_mode_enabled():
             if st.button("Launch Local Demo Session", type="primary", use_container_width=True):
@@ -199,25 +204,23 @@ with st.sidebar:
             submit = st.form_submit_button("Login", use_container_width=True)
 
             if submit:
-                import os
+                ok, err = authenticate_user(username, password)
+                if ok:
+                    st.rerun()
+                else:
+                    st.error(err)
 
-                import requests
-                api_url = os.getenv("BACKEND_API_URL", "http://localhost:8000")
-                try:
-                    resp = requests.post(
-                        f"{api_url}/auth/login",
-                        json={"username": username, "password": password},
-                        timeout=10,
-                    )
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        st.session_state.auth_token = data["access_token"]
-                        st.session_state.username = username
+        with st.expander("Create account", expanded=False):
+            with st.form("sidebar_register_form"):
+                reg_user = st.text_input("Username", value="", placeholder="analyst", key="sb_reg_u")
+                reg_pass = st.text_input("Password", type="password", value="", key="sb_reg_p")
+                reg_submit = st.form_submit_button("Register", use_container_width=True)
+                if reg_submit:
+                    ok, err = register_user(reg_user, reg_pass, reg_user)
+                    if ok:
                         st.rerun()
                     else:
-                        st.error("Invalid credentials")
-                except requests.exceptions.ConnectionError:
-                    st.error("Backend API unavailable. Start FastAPI (`uvicorn app.main:app`) before signing in.")
+                        st.error(err)
 
     st.markdown("---")
     st.caption("Proviso v1.0 · Terms. Spend. Proof.")
