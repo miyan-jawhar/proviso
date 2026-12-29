@@ -14,11 +14,11 @@ Streamlit UI
     ▼
 FastAPI
     │
-    ├── SQLite: vendors, invoices, contract_terms, users, feedback, refresh_tokens, query_audit_logs
+    ├── SQLite: vendors, invoices, invoice_line_items, contract_terms, vendor_aliases, review_queue, system_state, users, feedback, refresh_tokens, query_audit_logs
     ├── local Chroma: contract chunks + page/vendor metadata
     └── LangGraph
-          ├── Legal: retrieve / cite / evidence-gate
-          ├── Finance: allow-listed read-only SQL
+          ├── Legal: retrieve / cite / entity + alias gate / span-grounded fallback
+          ├── Finance: allow-listed read-only SQL + obligation_engine line-item reconciliation
           └── Risk Synthesizer: deterministic cross-domain scorecard
 ```
 
@@ -32,20 +32,23 @@ for repeatable ingestion, but it is not required for the local demonstration.
 For a contract-cap question, execution follows a sequential evidence-dependency pipeline:
 
 1. The supervisor sends the question to Legal.
-2. Legal performs case-insensitive normalized vendor-entity binding, checks
-   whether an alleged amendment exists in the indexed corpus before escalating,
-   and cites the monthly limit, obligation class (`hard_cap`, `stepped_schedule`,
-   `fixed_retainer`, `fixed_installment`), documented billing modifiers, and contract term.
+2. Legal performs case-insensitive normalized vendor-entity binding (plus DB-synced
+   governed `vendor_aliases` provenance when approved), checks whether an alleged
+   amendment exists in the indexed corpus before escalating, and cites the monthly
+   limit, obligation class (`hard_cap`, `stepped_schedule`, `fixed_retainer`,
+   `fixed_installment`), documented billing modifiers, and contract term. For
+   unusual phrasings not matched by regex, the verbatim span-grounded fallback extractor
+   proposes JSON + an exact substring quote verified deterministically against retrieved
+   Chroma chunks (`ungrounded_extraction` gate on mismatch).
 3. Finance builds a read-only, dialect-aware monthly aggregation (or `CASE` SQL
-   over disjoint stepped tiers) from that cited contract evidence—not from an
-   invoice average—and computes `cap_breach_result`, escalating if any calendar
-   month spans a mid-month transition.
+   over disjoint stepped tiers) and, when `invoice_line_items` exist, runs
+   `obligation_engine.py` to separate authorized overtime, expenses, milestones/deposits,
+   multi-recipient payouts, and cumulative lifetime ceilings before flagging excess.
 4. Risk Synthesizer compiles legal and financial evidence into a structured
    `risk_scorecard` (`overall_severity`, `risk_dimensions`, `recommended_actions`),
-   distinguishing exclusive spending caps from retainers with overtime, milestone,
-   deposit, or reimbursement modifiers.
-5. The final report exposes the scorecard, source citations, executed SQL, agent trace, and
-   monthly breach/excess values, and persists an audit record in `query_audit_logs`.
+   distinguishing unverified modifier variances from reconciled line-item compliance.
+5. The final report persists to `query_audit_logs`, and blocking escalations enqueue
+   into `review_queue` so analysts can approve aliases and trigger one-click re-audits.
 
 The system declines to decide when the vendor is ambiguous or absent from the
 corpus, retrieval is weak, the cap scope is underspecified, or an unindexed
@@ -68,7 +71,9 @@ external amendment/email/side letter is asserted.
 The Finance agent accepts a single allow-listed read-only SQL statement after
 `sqlglot` AST validation. SQLite connections use `PRAGMA query_only`; the Docker profile
 provisions the PostgreSQL `readonly_agent` role (`SELECT` scoped strictly to
-`vendors`, `invoices`, and `contract_terms`) and unprivileged `appuser` containers.
+`vendors`, `invoices`, `contract_terms`, `invoice_line_items`, `vendor_aliases`,
+and `system_state`—excluding `users`, `refresh_tokens`, `query_audit_logs`, and
+`review_queue`) and unprivileged `appuser` containers.
 JWT enforces `type=access` on protected `/query`, `/feedback`, and `/analytics/*`
 routes while rotating and tracking refresh token JTIs in `refresh_tokens` to reject
 replay attacks. SlowAPI applies per-client rate limits on `/query` and `/auth/*`,

@@ -122,11 +122,13 @@ python evaluation/evaluate_real_contracts.py --with-chroma
 ```
 
 Latest recorded runs:
-- **All 50 generated vendor contracts in ChromaDB** (`evaluation/results/all-contracts-cap-20261227T093514Z.json`): **50/50 (100.0%)** exact single-cap extraction via `legal_agent`, **0** false `ambiguous_effective_dated_cap_terms` escalations.
-- **Whole-ledger & vendor-identity checks** (`evaluation/results/cap-detection-20261227T093427Z.json`, `evaluation/results/vendor-identity-20261227T093442Z.json`): **30/30** breach periods across **1,145** eligible vendor-months (**0** FP, **0** FN; F1 = `1.0`) and **12/12** vendor-identity boundary checks (**0.0** unsafe binding rate).
-- **Live 43-case API suite** (`evaluation/results/evaluation-20261227T094103Z.json`): **43/43 (100.0%)** case pass rate (`100.0%` routing, citations, SQL trace, security rejection, and human-review handoffs; `0.0%` unsafe conclusions).
-- **Unmodified SEC EDGAR Exhibit 10 corpus — 8 filings** (`evaluation/results/real-contracts-20261227T093546Z.json`): **8/8** strict single-cap & obligation-taxonomy accuracy (**6/6** recall, **1/1** `hard_cap`, **4/4** `fixed_retainer`/`fixed_installment`, **1/1** `stepped_schedule`, **0** false positives across `no_monetary_cap` / percentage-escalation amendments), **8/8** contract modifiers match, **8/8** exact entity binding, **8/8** GDPR detection, **8/8** late-fee extraction, **13/13** live Chroma RAG policy checks (**mean Precision@k = 1.0**, including multi-tier `Applife Digital Solutions Inc.` resolution and indexed BellRing Brands amendment allowance), and **5/5** end-to-end 3-agent SEC scorecards (`legal_agent -> finance_agent -> risk_synthesizer` over `real_contracts_ledger.db`, 0 LLM calls).
-- **Documented boundaries:** Non-overlapping stepped quarterly schedules (`Applife Digital Solutions Inc.`, `$2,777/mo Q1-Q4 -> $5,555/mo Q5-Q8`) compile deterministic tier-aware SQL, whereas mid-month rate changes still escalate `ambiguous_effective_dated_cap_terms`; partial shorthand queries missing legal suffixes (`"Factor Bioscience"`) conservatively escalate `unrecognized_vendor_identifier`; Docker/PostgreSQL SQL queries (`DATE_TRUNC` / `EXTRACT`) and `readonly_agent` bootstrap SQL are validated via `sqlglot` AST, rendered `docker compose config -q`, and unit assertions, while live multi-container boot requires a running Docker daemon.
+- **All 50 generated vendor contracts in ChromaDB** (`evaluation/results/all-contracts-cap-20261227T105830Z.json`): **50/50 (100.0%)** exact single-cap extraction via `legal_agent`, **0** false `ambiguous_effective_dated_cap_terms` escalations.
+- **Whole-ledger & vendor-identity checks** (`evaluation/results/cap-detection-20261227T105800Z.json`, `evaluation/results/vendor-identity-20261227T105808Z.json`): **30/30** breach periods across **1,145** eligible vendor-months (**0** FP, **0** FN; F1 = `1.0`) and **12/12** vendor-identity boundary checks (**0.0** unsafe binding rate).
+- **Live 43-case API suite** (`evaluation/results/evaluation-20261227T105759Z.json`): **43/43 (100.0%)** case pass rate (`100.0%` routing, citations, SQL trace, security rejection, and human-review handoffs; `0.0%` unsafe conclusions).
+- **Line-item obligation reconciliation** (`evaluation/results/line-item-reconciliation-20261227T105058Z.json`): `backend/app/core/obligation_engine.py` evaluates `invoice_line_items` categories (`RETAINER`, `OVERTIME_HOURS`, `EXPENSE_REIMBURSEMENT`, `MILESTONE`, `DEPOSIT`, `FIXED_FEE`) across base+overtime, pass-through caps, cumulative aggregate ceilings, and per-recipient multipliers—passing **4/4** scenarios and reducing naive retainer breach alerts from **8** to **3** (**5** false positives eliminated, **62.5%** reduction).
+- **Unmodified SEC EDGAR Exhibit 10 corpus — 8 filings** (`evaluation/results/real-contracts-20261227T105851Z.json`): **8/8** strict single-cap & obligation-taxonomy accuracy (**6/6** recall, **1/1** `hard_cap`, **4/4** `fixed_retainer`/`fixed_installment`, **1/1** `stepped_schedule`, **0** false positives across `no_monetary_cap` / percentage-escalation amendments), **8/8** contract modifiers match, **8/8** exact entity binding, **8/8** GDPR detection, **8/8** late-fee extraction, **13/13** live Chroma RAG policy checks (**mean Precision@k = 1.0**), and **5/5** end-to-end 3-agent SEC scorecards (`legal_agent -> finance_agent -> risk_synthesizer`, 0 LLM calls).
+- **Frozen blind out-of-sample corpus — 16 untouched CUAD + SEC EX-10 filings** (`data/blind_contracts/`, `evaluation/results/blind-contracts-20261227T105707Z.json`): Run once with `contract_parser.py` locked (`0` post-hoc regex edits). Achieved **`1.0` precision** (`0` FP across 6 negative contracts), **16/16** entity binding, **16/16** GDPR detection, **16/16** late-fee extraction, and **`0.20` (`2/10`) regex-only recall** on varied unseen legal formatting—empirically motivating the verbatim span-grounded LLM fallback (`backend/app/core/grounded_extractor.py`).
+- **Documented boundaries:** Non-overlapping stepped quarterly schedules (`Applife Digital Solutions Inc.`) compile deterministic tier-aware SQL, whereas mid-month rate changes escalate `ambiguous_effective_dated_cap_terms`; unapproved shorthand queries (`"Alpha Cloud"`, `"Factor Bioscience"`) enqueue in `review_queue` and require explicit alias approval in `vendor_aliases` before binding; CI defines a `postgres-chroma-integration` workflow alongside unit, `mypy`, and headless Streamlit `AppTest` checks, while live multi-container boot on local Docker Desktop requires a running Docker Engine daemon.
 
 > **Scope note:** The 8 SEC filings test extraction, retrieval precision, and 3-agent scorecard wiring against real filing language paired with synthetic held-out SEC ledger invoices; they remain an engineering validation sample rather than a production benchmark.
 
@@ -223,13 +225,26 @@ Gemini is invoked only when a query requires open-ended supervisor, legal, or fi
 # Validate the 43-case evaluation manifest (no API calls)
 python evaluation/run_evaluation.py --dry-run
 
-# Run unit, security, identity-boundary, and risk-synthesizer tests
+# Run unit, security, identity-boundary, HITL alias, and risk-synthesizer tests
 cd backend
 python -m unittest discover -s tests -v
 cd ..
 
+# Run headless Streamlit AppTest smoke & multi-currency UI checks
+pytest frontend/tests/test_pages.py -v
+
+# Static type check & linter
+mypy backend/app
+ruff check backend/ evaluation/ scripts/ frontend/
+
 # Evaluate all 50 vendor contracts in live ChromaDB via legal_agent (no LLM)
 python evaluation/evaluate_all_contracts_cap.py
+
+# Evaluate line-item obligation reconciliation (overtime, expenses, aggregate, per-recipient)
+python evaluation/evaluate_line_item_reconciliation.py
+
+# Evaluate frozen out-of-sample generalization across 16 untouched CUAD/SEC filings
+python evaluation/evaluate_blind_contracts.py
 
 # Evaluate multi-currency extraction, Chroma P@k, and SEC scorecards against held-out filings
 python evaluation/evaluate_real_contracts.py --with-chroma
@@ -284,10 +299,10 @@ All anomalies below are injected by the data generators to establish known groun
 
 ## Security Controls
 
-- **JWT Authentication**: `PyJWT` tokens (`type=access` enforced on protected `/query`, `/feedback`, `/query/history`, `/ingest/*`, and `/analytics/*` routes; `type=refresh` tracked by `jti` in `refresh_tokens` with one-time rotation and replay revocation on `/auth/refresh`) with mandatory Argon2 password hashing (`pwdlib`).
-- **SQL Guardrails**: `sqlglot` parses single statements and permits only read-only `SELECT`/`UNION` ASTs over the `vendors`, `invoices`, and `contract_terms` allow-list, backed by regex defense in depth.
-- **Database Isolation**: Finance and live analytics queries execute via an automated least-privilege PostgreSQL `readonly_agent` role (`SELECT` granted on `vendors`, `invoices`, and `contract_terms` only—excluding `users` and `refresh_tokens`) in Docker or SQLite `PRAGMA query_only` locally; dashboards read authenticated API routes rather than raw data volumes.
-- **Input Sanitization & Rate Limiting**: Prompt/SQL injection checks, off-loop threadpool execution (`asyncio.to_thread`) for queries and self-service ingestion, generic 500 error masking, and per-IP rate limiting on `/query` and `/auth/*` via SlowAPI.
+- **JWT Authentication**: `PyJWT` tokens (`type=access` enforced on protected `/query`, `/feedback`, `/query/history`, `/reviews`, `/aliases`, `/ingest/*`, and `/analytics/*` routes; `type=refresh` tracked by `jti` in `refresh_tokens` with one-time rotation and replay revocation on `/auth/refresh`) with mandatory Argon2 password hashing (`pwdlib`).
+- **SQL Guardrails**: `sqlglot` parses single statements and permits only read-only `SELECT`/`UNION` ASTs over the `vendors`, `invoices`, `contract_terms`, `invoice_line_items`, and `vendor_aliases` allow-list, backed by regex defense in depth.
+- **Database Isolation**: Finance and live analytics queries execute via an automated least-privilege PostgreSQL `readonly_agent` role (`SELECT` granted on `vendors`, `invoices`, `contract_terms`, `invoice_line_items`, `vendor_aliases`, and `system_state`—excluding `users`, `refresh_tokens`, `query_audit_logs`, and `review_queue`) in Docker or SQLite `PRAGMA query_only` locally; dashboards read authenticated API routes rather than raw data volumes.
+- **Input Sanitization & Span Grounding**: Prompt/SQL injection checks, verbatim substring/numeric verification on LLM-proposed clauses (`ungrounded_extraction` gate), off-loop threadpool execution (`asyncio.to_thread`), generic 500 error masking, and per-IP SlowAPI rate limiting (configurable `RATE_LIMIT_STORAGE_URI`).
 - **Secret Injection**: `docker-compose.yml` requires explicit environment variables (`POSTGRES_PASSWORD`, `JWT_SECRET_KEY`), runs non-root container users, disables demo-admin auto-seeding by default, connects to `chromadb` over HTTP (`/api/v2/heartbeat`), and runs idempotent schema/ledger bootstrap (`seed_database.py --if-empty`).
 
 These controls reduce risk for prototype validation; they are not a substitute for a production threat model, secret manager, or penetration test.
@@ -298,10 +313,10 @@ These controls reduce risk for prototype validation; they are not a substitute f
 
 1. **Chat**: Natural-language query interface with inline citations, SQL, trace expanders, and `.md`/`.json` audit brief export.
 2. **Risk Dashboard**: Compliance heatmap, risk distribution, and GDPR gap overview backed by authenticated live SQL (`contract_terms` + `vendors` + `invoices`).
-3. **Cost Analytics**: Live SQL spend trends, cap-vs-actual comparisons, and duplicate payment candidates.
-4. **XAI Explorer**: Agent topology, indexed contract browser, persisted `/query/history` logs, and feedback analytics.
-5. **Proof View**: Side-by-side average-invoice baseline vs. contract-valid monthly sum, interactive **Live Agent Audit** (`RiskScorecard`), and downloadable exception memos.
-6. **Upload & Audit**: Self-service PDF/TXT contract ingestion (auto-parsing term dates, caps, obligation types, and GDPR/penalty flags into both ChromaDB and SQL `contract_terms`), CSV invoice loading, and live 3-agent audit workbench.
+3. **Cost Analytics**: Live SQL spend trends, multi-currency cap-vs-actual comparisons, false-positive reconciliation metrics, and duplicate payment candidates.
+4. **XAI Explorer**: Agent topology, indexed contract browser, persisted `/query/history` logs, feedback analytics, and closed-loop **HITL Review & Alias Registry**.
+5. **Proof View**: Side-by-side average-invoice baseline vs. contract-valid monthly sum (with per-vendor currency & line-item allowance math), interactive **Live Agent Audit** (`RiskScorecard`), and downloadable exception memos.
+6. **Upload & Audit**: Self-service PDF/TXT contract ingestion (auto-parsing term dates, caps, obligation types, and GDPR/penalty flags into both ChromaDB and SQL `contract_terms`), line-item CSV loading (`<= 10 MB`), and live 3-agent audit workbench.
 
 ---
 
@@ -326,6 +341,8 @@ These controls reduce risk for prototype validation; they are not a substitute f
 │   ├── contracts/                  # Generated PDF contracts
 │   ├── real_contracts/             # Unmodified US SEC EDGAR EX-10 filings
 │   ├── real_contracts_metadata.json
+│   ├── blind_contracts/            # Untouched out-of-sample CUAD + SEC EX-10 contracts
+│   ├── blind_contracts_metadata.json
 │   └── seed/                       # Generated CSV seed files
 ├── scripts/                        # Data generation & ETL
 │   ├── generate_contracts.py
@@ -335,9 +352,12 @@ These controls reduce risk for prototype validation; they are not a substitute f
 ├── evaluation/                     # Evaluation harnesses & recorded baselines
 │   ├── run_evaluation.py
 │   ├── evaluate_real_contracts.py
+│   ├── evaluate_blind_contracts.py
+│   ├── evaluate_line_item_reconciliation.py
 │   ├── evaluate_all_contracts_cap.py
 │   ├── evaluate_cap_detection.py
 │   ├── evaluate_vendor_identity_variants.py
+│   ├── score_independent_review.py
 │   ├── calibrate_retrieval.py
 │   ├── cases.json
 │   └── real_contract_cases.json
@@ -348,11 +368,11 @@ These controls reduce risk for prototype validation; they are not a substitute f
 │   │   ├── agents/
 │   │   │   ├── graph.py            # StateGraph compilation
 │   │   │   ├── supervisor.py       # Evidence-gated routing node
-│   │   │   ├── legal_agent.py      # RAG compliance agent
-│   │   │   ├── finance_agent.py    # Text-to-SQL agent
+│   │   │   ├── legal_agent.py      # RAG compliance + span-grounded fallback node
+│   │   │   ├── finance_agent.py    # Text-to-SQL + line-item reconciliation node
 │   │   │   └── risk_synthesizer.py # Deterministic risk scorecard node
-│   │   ├── core/                   # Auth/JTI rotation, DB/PostgreSQL bootstrap, SQL guardrails, parser, entity matcher
-│   │   ├── routes/                 # API endpoints (auth, query/history, ingest, analytics, feedback)
+│   │   ├── core/                   # Auth/JTI rotation, DB/Postgres RBAC, SQL guardrails, parser, obligation engine, entity matcher
+│   │   ├── routes/                 # API endpoints (auth, query/history, reviews/aliases, ingest, analytics, feedback)
 │   │   └── schemas/                # Pydantic v2 models
 │   ├── tests/                      # Unit & regression test suites
 │   └── Dockerfile

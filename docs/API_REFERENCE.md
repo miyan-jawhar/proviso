@@ -91,7 +91,14 @@ The maximum limit is 500.
 ## Self-Service Ingestion endpoints (protected)
 
 - `POST /contracts/ingest`: multipart PDF or TXT upload (`<= 10 MB`), parses term dates, obligation classes (`hard_cap`, `stepped_schedule`, `fixed_retainer`, `fixed_installment`), modifiers, GDPR/late-fee terms, embeds chunks into ChromaDB off the event loop, and persists `vendors` + `contract_terms` rows in SQL so `/analytics/*` and `Proof View` reflect uploaded contracts immediately.
-- `POST /invoices/upload`: multipart CSV upload (`<= 10 MB`, columns `vendor_name`, `invoice_date`, `amount_due`, `payment_status`) validating schema and dates before inserting into the SQL ledger.
+- `POST /invoices/upload`: multipart CSV upload (`<= 10 MB`, required `vendor_name`, `invoice_date`, `amount_due`, `payment_status`; optional line-item columns `category`, `quantity`, `unit_rate`, `recipient_name`) validating schema and dates before inserting `invoices` and `invoice_line_items` into the SQL ledger.
+
+## Governance & HITL Alias endpoints (protected)
+
+- `GET /reviews?status=OPEN&limit=50`: lists escalated queries recorded in `review_queue` (e.g., `unrecognized_vendor_identifier`).
+- `GET /aliases`: returns approved mappings in `vendor_aliases` with `evidence_note` and `approved_by` provenance.
+- `POST /reviews/{review_id}/approve-alias`: binds an alias to a canonical `vendor_id`, bumps SQL `inventory_version` across workers, marks the review resolved, and optionally re-runs the queued query automatically (`resolved_audit_id`, `rerun_result`).
+- `POST /reviews/{review_id}/dismiss`: dismisses an open review escalation with an audit note.
 
 ## Analytics endpoints (protected)
 
