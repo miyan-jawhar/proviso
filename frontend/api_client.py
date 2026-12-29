@@ -12,6 +12,19 @@ import streamlit as st
 
 API_URL = os.getenv("BACKEND_API_URL", "http://localhost:8000")
 
+CURRENCY_SYMBOLS = {
+    "USD": "$",
+    "GBP": "£",
+    "EUR": "€",
+    "INR": "₹",
+}
+
+
+def currency_symbol(currency_code: str | None) -> str:
+    """Return display symbol for a 3-letter ISO currency code."""
+    code = str(currency_code or "INR").strip().upper()
+    return CURRENCY_SYMBOLS.get(code, f"{code} ")
+
 
 def ensure_auth_state() -> None:
     if "auth_token" not in st.session_state:
@@ -142,6 +155,29 @@ def api_get(path: str, *, params: dict[str, Any] | None = None, timeout: int = 1
         resp = requests.get(
             f"{API_URL}{path}",
             params=params,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=timeout,
+        )
+        if resp.status_code == 401:
+            st.session_state["auth_token"] = None
+            st.warning("Session expired. Please sign in again.")
+            return None
+        resp.raise_for_status()
+        return resp.json()
+    except requests.RequestException as exc:
+        st.error(f"Backend request failed for {path}: {exc}")
+        return None
+
+
+def api_post(path: str, payload: dict[str, Any], *, timeout: int = 30) -> Any | None:
+    """Issue an authenticated POST request to FastAPI and handle errors cleanly."""
+    token = st.session_state.get("auth_token")
+    if not token:
+        return None
+    try:
+        resp = requests.post(
+            f"{API_URL}{path}",
+            json=payload,
             headers={"Authorization": f"Bearer {token}"},
             timeout=timeout,
         )

@@ -99,12 +99,16 @@ with col_contract:
 with col_invoices:
     with st.container(border=True):
         st.subheader("2. Invoice Ledger Upload (SQL)")
+        st.caption(
+            "Supports optional line-item columns (`category`, `quantity`, `unit_rate`, `recipient_name`) "
+            "for deterministic overtime, expense, milestone, and multi-recipient reconciliation."
+        )
         sample_vendor = st.session_state.get("last_uploaded_vendor", "Acme Cloud Holdings Inc.")
         sample_csv = (
-            "vendor_name,invoice_date,amount_due,payment_status\n"
-            f"{sample_vendor},2025-02-10,12000.00,PAID\n"
-            f"{sample_vendor},2025-03-05,18500.00,OVERDUE\n"
-            f"{sample_vendor},2025-03-20,9000.00,PENDING\n"
+            "vendor_name,invoice_date,amount_due,payment_status,category,quantity,unit_rate,recipient_name\n"
+            f"{sample_vendor},2025-02-10,12000.00,PAID,RETAINER,1,12000.00,\n"
+            f"{sample_vendor},2025-02-15,2500.00,PAID,OVERTIME_HOURS,10,250.00,\n"
+            f"{sample_vendor},2025-03-05,18500.00,OVERDUE,FIXED_FEE,1,18500.00,\n"
         )
         st.download_button(
             "Download Sample Invoice CSV Template",

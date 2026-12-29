@@ -16,6 +16,7 @@ from api_client import (  # noqa: E402
     api_get,
     build_audit_alert_json,
     build_audit_brief_markdown,
+    currency_symbol,
     render_inline_login,
 )
 
@@ -59,15 +60,24 @@ effective_date = pd.Timestamp(eff_raw) if pd.notna(eff_raw) and eff_raw else Non
 expiry_date = pd.Timestamp(exp_raw) if pd.notna(exp_raw) and exp_raw else None
 monthly_cap = float(contract.get("monthly_cap") or 0.0)
 currency_code = str(contract.get("currency") or "INR")
-currency_sym = {"USD": "$", "GBP": "£", "EUR": "€", "INR": "₹"}.get(currency_code, f"{currency_code} ")
+currency_sym = currency_symbol(currency_code)
 
 monthly = (
     monthly_all.loc[monthly_all["vendor_id"] == vendor_id].sort_values("month").copy()
     if not monthly_all.empty
     else pd.DataFrame(columns=["month", "monthly_invoiced", "monthly_cap", "excess", "invoice_count", "is_breach"])
 )
-monthly["decision"] = monthly["excess"].gt(0).map({True: "Breach", False: "Within cap"}) if not monthly.empty else []
+monthly["decision"] = (
+    monthly["is_breach"].map({True: "Breach", False: "Within cap"})
+    if not monthly.empty and "is_breach" in monthly.columns
+    else (monthly["excess"].gt(0).map({True: "Breach", False: "Within cap"}) if not monthly.empty else [])
+)
 breaches = monthly.loc[monthly["decision"] == "Breach"].copy() if not monthly.empty else pd.DataFrame()
+fp_eliminated_count = (
+    int(monthly["false_positive_prevented"].sum())
+    if not monthly.empty and "false_positive_prevented" in monthly.columns
+    else 0
+)
 
 average_invoice = float(avg_by_vendor.get(str(vendor_id), 0.0))
 naive_says_no_breach = average_invoice <= monthly_cap
@@ -78,8 +88,8 @@ with left:
     with st.container(border=True):
         st.subheader(":material/error: Naïve baseline")
         st.caption("This comparison is intentionally flawed: it compares an invoice average with a monthly policy limit.")
-        st.metric("Average contract-valid invoice", f"₹{average_invoice:,.0f}", border=True)
-        st.metric("Monthly contract cap", f"₹{monthly_cap:,.0f}", border=True)
+        st.metric("Average contract-valid invoice", f"{currency_sym}{average_invoice:,.0f}", border=True)
+        st.metric("Monthly contract cap", f"{currency_sym}{monthly_cap:,.0f}", border=True)
         if naive_says_no_breach:
             st.warning("Naïve result: no breach detected.")
         else:
@@ -92,13 +102,18 @@ with left:
 with right:
     with st.container(border=True):
         st.subheader(":material/verified: Proviso decision")
-        st.caption("Contract-valid invoices are summed by calendar month and compared with the cited monthly cap.")
+        st.caption("Contract-valid invoices are summed by calendar month and reconciled against cited allowances.")
         st.metric("Breach months", len(breaches), border=True)
         st.metric(
             "Largest monthly excess",
-            f"₹{breaches['excess'].max():,.0f}" if not breaches.empty else "₹0",
+            f"{currency_sym}{breaches['excess'].max():,.0f}" if not breaches.empty else f"{currency_sym}0",
             border=True,
         )
+        if fp_eliminated_count > 0:
+            st.info(
+                f"Line-item algebra prevented {fp_eliminated_count} false-positive retainer alert(s) "
+                "using documented overtime/expense/milestone/recipient allowances."
+            )
         if breaches.empty:
             st.success("No contract-valid calendar month exceeds the cap.")
         else:
@@ -131,7 +146,7 @@ with st.container(border=True):
 if not monthly.empty:
     bars = alt.Chart(monthly).mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(
         x=alt.X("month:N", title="Contract-valid calendar month", sort=None),
-        y=alt.Y("monthly_invoiced:Q", title="Invoice total (INR)"),
+        y=alt.Y("monthly_invoiced:Q", title=f"Invoice total ({currency_code})"),
         color=alt.Color(
             "decision:N",
             scale=alt.Scale(domain=["Within cap", "Breach"], range=["#4C78A8", "#E45756"]),
@@ -167,9 +182,9 @@ if not breaches.empty:
     st.dataframe(
         breach_display,
         column_config={
-            "Invoice total": st.column_config.NumberColumn(format="₹%,.2f"),
-            "Contract cap": st.column_config.NumberColumn(format="₹%,.2f"),
-            "Variance": st.column_config.NumberColumn(format="₹%,.2f"),
+            "Invoice total": st.column_config.NumberColumn(format=f"{currency_sym}%,.2f"),
+            "Contract cap": st.column_config.NumberColumn(format=f"{currency_sym}%,.2f"),
+            "Variance": st.column_config.NumberColumn(format=f"{currency_sym}%,.2f"),
             "Invoices": st.column_config.NumberColumn(format="%d"),
         },
         hide_index=True,

@@ -5,7 +5,14 @@ Streamlit Frontend — Main Entry Point
 Multi-page app with chat, risk dashboard, cost analytics, and XAI explorer.
 """
 
+import sys
+from pathlib import Path
+
 import streamlit as st
+
+_FRONTEND_DIR = str(Path(__file__).resolve().parent)
+if _FRONTEND_DIR not in sys.path:
+    sys.path.insert(0, _FRONTEND_DIR)
 
 st.set_page_config(
     page_title="Proviso — Terms. Spend. Proof.",

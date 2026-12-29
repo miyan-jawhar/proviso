@@ -14,7 +14,7 @@ import requests
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from api_client import api_get, render_inline_login  # noqa: E402
+from api_client import api_get, api_post, render_inline_login  # noqa: E402
 
 st.set_page_config(page_title="XAI Explorer — Proviso", page_icon="🔍", layout="wide")
 
@@ -46,11 +46,12 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ── Tabs ───────────────────────────────────────────────────────────
-tab1, tab2, tab3, tab4 = st.tabs([
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "🧠 Agent Architecture",
     "📄 Contract Index",
     "🗃️ Query History",
-    "📊 Feedback Analytics"
+    "📊 Feedback Analytics",
+    "🛡️ HITL Review & Aliases",
 ])
 
 # ── Tab 1: Agent Architecture ─────────────────────────────────────
@@ -112,9 +113,10 @@ with tab1:
     st.markdown("### 🔒 Security Guardrails")
     st.info("""
     **SQL Injection Prevention**: Generated SQL is parsed by `sqlglot` into a single-statement
-    read-only `SELECT`/`UNION` AST strictly over the `vendors` and `invoices` allow-list.
+    read-only `SELECT`/`UNION` AST strictly over the `vendors`, `invoices`, `contract_terms`,
+    `invoice_line_items`, and `vendor_aliases` allow-list.
 
-    **Authentication**: JWT tokens (HS256) with Argon2 hashing (`pwdlib`) and refresh token rotation.
+    **Authentication**: JWT tokens (HS256) with Argon2 hashing (`pwdlib`) and DB-tracked `jti` refresh token rotation.
 
     **Rate Limiting**: Configured requests/minute per client IP via SlowAPI.
 
@@ -156,7 +158,7 @@ with tab2:
             filtered = filtered[filtered["risk_tier"].isin(risk_filter)]
 
         display_cols = ["vendor_id", "vendor_name", "country", "contract_type",
-                        "monthly_cap", "late_fee_pct", "include_gdpr", "risk_tier"]
+                        "currency", "monthly_cap", "late_fee_pct", "include_gdpr", "risk_tier"]
         available_cols = [c for c in display_cols if c in filtered.columns]
 
         st.dataframe(
@@ -164,7 +166,7 @@ with tab2:
             use_container_width=True,
             hide_index=True,
             column_config={
-                "monthly_cap": st.column_config.NumberColumn("Monthly Cap (INR)", format="₹%d"),
+                "monthly_cap": st.column_config.NumberColumn("Monthly Cap", format="%,.0f"),
                 "late_fee_pct": st.column_config.NumberColumn("Late Fee %", format="%d%%"),
                 "include_gdpr": st.column_config.CheckboxColumn("GDPR"),
             }
@@ -282,6 +284,84 @@ with tab4:
             st.dataframe(fb_df, use_container_width=True, hide_index=True)
         else:
             st.info("No feedback recorded yet.")
+
+# ── Tab 5: HITL Review Queue & Alias Registry ─────────────────────
+with tab5:
+    st.markdown("### 🛡️ Closed-Loop Escalation & Governed Alias Registry")
+    st.caption(
+        "Resolve unrecognized vendor escalations by binding approved aliases with audit provenance "
+        "and triggering an immediate re-audit."
+    )
+    if render_inline_login("xai_hitl"):
+        open_reviews = api_get("/reviews", params={"status": "OPEN"}) or {"records": []}
+        vendors_list = api_get("/analytics/vendors") or []
+        vendor_choice_map = {
+            f"{v['vendor_name']} (ID {v['vendor_id']})": int(v["vendor_id"])
+            for v in sorted(vendors_list, key=lambda x: str(x.get("vendor_name", "")))
+        }
+        review_rows = open_reviews.get("records", [])
+        if review_rows:
+            for item in review_rows:
+                rid = int(item["review_id"])
+                with st.container(border=True):
+                    st.markdown(
+                        f"**Review #{rid}** · `{item.get('reason_code')}` · "
+                        f"Candidate: `{item.get('candidate_identifier') or 'N/A'}`"
+                    )
+                    st.write(f"Query: *{item.get('query_text', '')}*")
+                    st.caption(item.get("reason", ""))
+                    if vendor_choice_map and item.get("reason_code") == "unrecognized_vendor_identifier":
+                        c1, c2 = st.columns([2, 2])
+                        with c1:
+                            alias_input = st.text_input(
+                                "Alias string",
+                                value=item.get("candidate_identifier") or "",
+                                key=f"alias_in_{rid}",
+                            )
+                            selected_label = st.selectbox(
+                                "Map to canonical legal entity",
+                                list(vendor_choice_map.keys()),
+                                key=f"canon_sel_{rid}",
+                            )
+                        with c2:
+                            note_input = st.text_input(
+                                "Evidence / approval note",
+                                value="Approved MSA DBA / legal suffix mapping",
+                                key=f"note_in_{rid}",
+                            )
+                        b1, b2 = st.columns(2)
+                        with b1:
+                            if st.button("Approve Alias & Re-Run Audit", type="primary", key=f"approve_btn_{rid}"):
+                                res = api_post(
+                                    f"/reviews/{rid}/approve-alias",
+                                    {
+                                        "alias_name": alias_input,
+                                        "canonical_vendor_id": vendor_choice_map[selected_label],
+                                        "evidence_note": note_input,
+                                        "rerun_query": True,
+                                    },
+                                )
+                                if res:
+                                    st.success(res.get("resolution_note", "Alias approved."))
+                                    if res.get("rerun_result"):
+                                        st.markdown(res["rerun_result"].get("answer", ""))
+                                    st.rerun()
+                        with b2:
+                            if st.button("Dismiss Escalation", key=f"dismiss_btn_{rid}"):
+                                if api_post(f"/reviews/{rid}/dismiss", {"resolution_note": "Dismissed by reviewer"}):
+                                    st.rerun()
+                    else:
+                        if st.button("Dismiss Escalation", key=f"dismiss_only_{rid}"):
+                            if api_post(f"/reviews/{rid}/dismiss", {"resolution_note": "Dismissed by reviewer"}):
+                                st.rerun()
+        else:
+            st.success("No open HITL escalations in the queue.")
+
+        aliases_payload = api_get("/aliases") or {"records": []}
+        alias_rows = aliases_payload.get("records", [])
+        if alias_rows:
+            st.markdown("#### Approved Vendor Alias Registry")
+            st.dataframe(pd.DataFrame(alias_rows), use_container_width=True, hide_index=True)
 
 # ── Sidebar ────────────────────────────────────────────────────────
 with st.sidebar:

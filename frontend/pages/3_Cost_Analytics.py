@@ -16,7 +16,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from api_client import api_get, render_inline_login  # noqa: E402
+from api_client import api_get, currency_symbol, render_inline_login  # noqa: E402
 
 st.set_page_config(page_title="Cost Analytics — Proviso", page_icon="💰", layout="wide")
 
@@ -50,19 +50,38 @@ total_spend = float(totals.get("total_invoiced", 0.0))
 paid_total = float(totals.get("paid", 0.0))
 overdue_total = float(totals.get("overdue", 0.0))
 pending_total = float(totals.get("pending", 0.0))
+recon_summary = overview.get("reconciliation_summary", {})
+fp_eliminated_total = int(recon_summary.get("false_positives_eliminated") or 0)
+
+monthly_vendor_raw = overview.get("monthly_vendor_records", [])
+distinct_currencies = sorted({str(r.get("currency") or "INR") for r in monthly_vendor_raw}) if monthly_vendor_raw else ["INR"]
+single_currency = distinct_currencies[0] if len(distinct_currencies) == 1 else "MIXED"
+unit_sym = currency_symbol(single_currency) if single_currency != "MIXED" else ""
+unit_label = single_currency if single_currency != "MIXED" else "Ledger Currency"
+
+def _fmt_spend(val: float) -> str:
+    if single_currency == "INR":
+        return f"₹{val/1e7:.1f} Cr"
+    return f"{unit_sym}{val:,.0f}"
 
 # ── KPI Row ────────────────────────────────────────────────────────
-c1, c2, c3, c4 = st.columns(4)
+c1, c2, c3, c4, c5 = st.columns(5)
 with c1:
-    st.metric("Total Invoiced", f"₹{total_spend/1e7:.1f} Cr")
+    st.metric("Total Invoiced", _fmt_spend(total_spend))
 with c2:
     pct_paid = f"{paid_total/total_spend*100:.0f}%" if total_spend else "0%"
-    st.metric("Paid", f"₹{paid_total/1e7:.1f} Cr", delta=pct_paid)
+    st.metric("Paid", _fmt_spend(paid_total), delta=pct_paid)
 with c3:
     pct_overdue = f"-{overdue_total/total_spend*100:.1f}%" if total_spend else "0%"
-    st.metric("Overdue", f"₹{overdue_total/1e7:.1f} Cr", delta=pct_overdue, delta_color="inverse")
+    st.metric("Overdue", _fmt_spend(overdue_total), delta=pct_overdue, delta_color="inverse")
 with c4:
-    st.metric("Pending", f"₹{pending_total/1e7:.1f} Cr")
+    st.metric("Pending", _fmt_spend(pending_total))
+with c5:
+    st.metric(
+        "False Positives Prevented",
+        fp_eliminated_total,
+        help="Months where line-item allowances reconciled gross excess cleanly.",
+    )
 
 st.markdown("---")
 
@@ -76,7 +95,7 @@ if not monthly.empty:
         y="amount_due",
         color="payment_status",
         color_discrete_map={"PAID": "#2ed573", "PENDING": "#ffa502", "OVERDUE": "#ff4757"},
-        labels={"amount_due": "Amount (INR)", "month": "Month"},
+        labels={"amount_due": f"Amount ({unit_label})", "month": "Month"},
     )
     fig_trend.update_layout(
         height=400,
@@ -107,6 +126,8 @@ if not monthly_vendor.empty:
     if not demo_months.empty:
         demo_vid = str(int(demo_months["vendor_id"].iloc[0]))
         demo_cap = float(demo_months["monthly_cap"].iloc[0])
+        demo_curr = str(demo_months["currency"].iloc[0]) if "currency" in demo_months.columns else "INR"
+        demo_sym = currency_symbol(demo_curr)
         average_invoice = float(avg_by_vendor.get(demo_vid, 0.0))
         demo_breaches = demo_months[demo_months["is_breach"]]
 
@@ -117,14 +138,14 @@ if not monthly_vendor.empty:
         )
         naive_col, evidence_col = st.columns(2)
         with naive_col:
-            st.metric("Naïve average invoice", f"₹{average_invoice:,.0f}")
-            st.metric("Monthly contract cap", f"₹{demo_cap:,.0f}")
+            st.metric("Naïve average invoice", f"{demo_sym}{average_invoice:,.0f}")
+            st.metric("Monthly contract cap", f"{demo_sym}{demo_cap:,.0f}")
             st.warning("Naïve conclusion: no breach — incorrect policy test.")
         with evidence_col:
             st.metric("Policy-aware breach months", len(demo_breaches))
             st.metric(
                 "Largest monthly excess",
-                f"₹{demo_breaches['excess'].max():,.0f}" if not demo_breaches.empty else "₹0",
+                f"{demo_sym}{demo_breaches['excess'].max():,.0f}" if not demo_breaches.empty else f"{demo_sym}0",
             )
             st.error("Correct conclusion: the cited cap was exceeded in calendar-month totals.")
 
@@ -146,7 +167,7 @@ if not monthly_vendor.empty:
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
             font=dict(color="#ccc"),
-            yaxis=dict(title="Amount (INR)", gridcolor="rgba(255,255,255,0.05)"),
+            yaxis=dict(title=f"Amount ({demo_curr})", gridcolor="rgba(255,255,255,0.05)"),
             xaxis=dict(title="Contract-valid calendar month", showgrid=False),
             margin=dict(t=35, l=10, r=10, b=40),
         )
@@ -154,8 +175,10 @@ if not monthly_vendor.empty:
 
     st.markdown("---")
     if not breach_months.empty:
+        if "currency" not in breach_months.columns:
+            breach_months["currency"] = "INR"
         cap_df = (
-            breach_months.groupby(["vendor_id", "vendor_name", "monthly_cap"], as_index=False)
+            breach_months.groupby(["vendor_id", "vendor_name", "currency", "monthly_cap"], as_index=False)
             .agg(
                 breach_months=("month", "count"),
                 highest_monthly_invoiced=("monthly_invoiced", "max"),
@@ -185,7 +208,7 @@ if not monthly_vendor.empty:
             plot_bgcolor="rgba(0,0,0,0)",
             font=dict(color="#ccc"),
             xaxis=dict(tickangle=-45, showgrid=False),
-            yaxis=dict(title="Amount (INR)", showgrid=True, gridcolor="rgba(255,255,255,0.05)"),
+            yaxis=dict(title=f"Amount ({unit_label})", showgrid=True, gridcolor="rgba(255,255,255,0.05)"),
             legend=dict(orientation="h", y=1.1),
             margin=dict(t=10, l=10, r=10, b=100),
         )
@@ -193,12 +216,12 @@ if not monthly_vendor.empty:
 
         st.markdown("#### 💸 Overpayment Summary")
         display_df = over_vendors[[
-            "vendor_name", "monthly_cap", "breach_months", "highest_monthly_invoiced",
+            "vendor_name", "currency", "monthly_cap", "breach_months", "highest_monthly_invoiced",
             "largest_monthly_excess", "overpayment",
         ]].copy()
         display_df.columns = [
-            "Vendor", "Monthly Cap (INR)", "Breach Months", "Highest Invoiced Month (INR)",
-            "Largest Monthly Excess (INR)", "Total Excess Across Breach Months (INR)",
+            "Vendor", "Currency", "Monthly Cap", "Breach Months", "Highest Invoiced Month",
+            "Largest Monthly Excess", "Total Excess Across Breach Months",
         ]
         st.dataframe(display_df.round(0), use_container_width=True, hide_index=True)
 
@@ -239,7 +262,7 @@ if not sample_df.empty:
         hover_data=["vendor_name"],
         color_discrete_map={"PAID": "#2ed573", "PENDING": "#ffa502", "OVERDUE": "#ff4757"},
         opacity=0.6,
-        labels={"amount_due": "Invoice Amount (INR)", "invoice_date": "Date"},
+        labels={"amount_due": f"Invoice Amount ({unit_label})", "invoice_date": "Date"},
     )
     fig_scatter.update_layout(
         height=400,
@@ -260,7 +283,7 @@ dups = pd.DataFrame(overview.get("duplicate_payments", []))
 if not dups.empty:
     st.error(f"⚠️ Found {len(dups)} potential duplicate payment entries!")
     dups_disp = dups[["vendor_name", "invoice_date", "amount_due", "occurrences"]].copy()
-    dups_disp.columns = ["Vendor", "Date", "Amount (INR)", "Occurrences"]
+    dups_disp.columns = ["Vendor", "Date", "Amount", "Occurrences"]
     st.dataframe(dups_disp, use_container_width=True, hide_index=True)
 else:
     st.success("✅ No duplicate payments detected.")
