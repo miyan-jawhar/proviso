@@ -111,6 +111,54 @@ refresh_tokens_table = Table(
     Column("created_at", String(50), nullable=False),
 )
 
+invoice_line_items_table = Table(
+    "invoice_line_items", metadata,
+    Column("line_id", Integer, primary_key=True, autoincrement=True),
+    Column("invoice_id", Integer, ForeignKey("invoices.invoice_id"), nullable=False),
+    Column("vendor_id", Integer, nullable=False),
+    Column("invoice_date", Date, nullable=False),
+    Column("category", String(50), default="FIXED_FEE", nullable=False),
+    Column("quantity", Float, default=1.0, nullable=False),
+    Column("unit_rate", Float, default=0.0, nullable=False),
+    Column("amount", Float, nullable=False),
+    Column("recipient_name", String(255)),
+)
+
+vendor_aliases_table = Table(
+    "vendor_aliases", metadata,
+    Column("alias_id", Integer, primary_key=True, autoincrement=True),
+    Column("alias_display", String(255), nullable=False),
+    Column("alias_normalized", String(255), unique=True, nullable=False),
+    Column("canonical_vendor_id", Integer, nullable=False),
+    Column("canonical_vendor_name", String(255), nullable=False),
+    Column("evidence_note", String(1000), nullable=False),
+    Column("approved_by", String(100), nullable=False),
+    Column("created_at", String(50), nullable=False),
+)
+
+review_queue_table = Table(
+    "review_queue", metadata,
+    Column("review_id", Integer, primary_key=True, autoincrement=True),
+    Column("username", String(100), nullable=False),
+    Column("query_text", String(2000), nullable=False),
+    Column("reason_code", String(100), nullable=False),
+    Column("reason", String(2000), nullable=False),
+    Column("candidate_identifier", String(255)),
+    Column("status", String(30), default="OPEN", nullable=False),
+    Column("resolution_note", String(1000)),
+    Column("resolved_by", String(100)),
+    Column("resolved_audit_id", Integer),
+    Column("created_at", String(50), nullable=False),
+    Column("resolved_at", String(50)),
+)
+
+system_state_table = Table(
+    "system_state", metadata,
+    Column("state_key", String(64), primary_key=True),
+    Column("state_value", String(255), nullable=False),
+    Column("updated_at", String(50)),
+)
+
 query_audit_logs_table = Table(
     "query_audit_logs", metadata,
     Column("audit_id", Integer, primary_key=True, autoincrement=True),
@@ -124,6 +172,54 @@ query_audit_logs_table = Table(
     Column("risk_scorecard_json", Text),
     Column("review_escalations_json", Text),
     Column("created_at", String(50), nullable=False),
+)
+
+invoice_line_items_table = Table(
+    "invoice_line_items", metadata,
+    Column("line_id", Integer, primary_key=True, autoincrement=True),
+    Column("invoice_id", Integer, ForeignKey("invoices.invoice_id"), nullable=False),
+    Column("vendor_id", Integer, nullable=False),
+    Column("invoice_date", Date, nullable=False),
+    Column("category", String(50), default="FIXED_FEE", nullable=False),
+    Column("quantity", Float, default=1.0, nullable=False),
+    Column("unit_rate", Float, default=0.0, nullable=False),
+    Column("amount", Float, nullable=False),
+    Column("recipient_name", String(255)),
+)
+
+vendor_aliases_table = Table(
+    "vendor_aliases", metadata,
+    Column("alias_id", Integer, primary_key=True, autoincrement=True),
+    Column("alias_display", String(255), nullable=False),
+    Column("alias_normalized", String(255), unique=True, nullable=False),
+    Column("canonical_vendor_id", Integer, nullable=False),
+    Column("canonical_vendor_name", String(255), nullable=False),
+    Column("evidence_note", String(1000), nullable=False),
+    Column("approved_by", String(100), nullable=False),
+    Column("created_at", String(50), nullable=False),
+)
+
+review_queue_table = Table(
+    "review_queue", metadata,
+    Column("review_id", Integer, primary_key=True, autoincrement=True),
+    Column("username", String(100), nullable=False),
+    Column("query_text", String(2000), nullable=False),
+    Column("reason_code", String(100), nullable=False),
+    Column("reason", String(2000), nullable=False),
+    Column("candidate_identifier", String(255)),
+    Column("status", String(30), default="OPEN", nullable=False),
+    Column("resolution_note", String(1000)),
+    Column("resolved_by", String(100)),
+    Column("resolved_audit_id", Integer),
+    Column("created_at", String(50), nullable=False),
+    Column("resolved_at", String(50)),
+)
+
+system_state_table = Table(
+    "system_state", metadata,
+    Column("state_key", String(64), primary_key=True),
+    Column("state_value", String(255), nullable=False),
+    Column("updated_at", String(50)),
 )
 
 
@@ -152,10 +248,14 @@ def create_readonly_user(engine):
                 "GRANT USAGE ON SCHEMA public TO readonly_agent"
             ))
             conn.execute(text(
-                "GRANT SELECT ON TABLE vendors, invoices, contract_terms TO readonly_agent"
+                "GRANT SELECT ON TABLE vendors, invoices, contract_terms, "
+                "invoice_line_items, vendor_aliases, system_state TO readonly_agent"
             ))
             conn.commit()
-            print("  [+] Granted read-only permissions (vendors, invoices, contract_terms) to readonly_agent")
+            print(
+                "  [+] Granted read-only permissions (vendors, invoices, contract_terms, "
+                "invoice_line_items, vendor_aliases, system_state) to readonly_agent"
+            )
     except Exception as e:
         print(f"  [WARN] Read-only user setup: {e}")
 
@@ -231,6 +331,16 @@ def seed_data(engine):
         with engine.begin() as conn:
             conn.execute(contract_terms_table.insert(), term_rows)
         print(f"  [+] Seeded {len(term_rows)} contract_terms records")
+
+    with engine.begin() as conn:
+        conn.execute(
+            text("""
+                INSERT INTO system_state (state_key, state_value, updated_at)
+                VALUES ('inventory_version', '1', :ts)
+                ON CONFLICT(state_key) DO NOTHING
+            """),
+            {"ts": datetime.now(timezone.utc).isoformat()},
+        )
 
     # Seed default local demo admin only when SEED_DEMO_ADMIN is enabled
     seed_demo = os.getenv("SEED_DEMO_ADMIN", "true").strip().lower() == "true"

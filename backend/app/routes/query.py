@@ -7,6 +7,7 @@ Main agent endpoint — accepts natural language, invokes LangGraph, persists au
 import asyncio
 import json
 import logging
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -46,18 +47,23 @@ def _run_sync_query(clean_query: str) -> dict:
     return invoke_graph(graph, clean_query)
 
 
-@router.post("/query", response_model=QueryResponse)
-@limiter.limit(lambda: f"{get_settings().rate_limit_per_minute}/minute")
-async def query_agents(
-    request: Request,
-    query_request: QueryRequest,
-    current_user: dict = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """Submit a natural language query to the multi-agent system and record an audit log."""
-    clean_query = validate_user_query(query_request.query)
+def _extract_candidate_vendor(reason_code: str, reason: str) -> str | None:
+    if reason_code == "unrecognized_vendor_identifier":
+        m = re.search(r"'([^']{2,150})'", reason)
+        if m:
+            return m.group(1).strip()
+    return None
 
-    logger.info(f"Query from {current_user['username']}: {clean_query[:100]}...")
+
+async def execute_and_log_query(
+    *,
+    clean_query: str,
+    username: str,
+    db: AsyncSession,
+    enqueue_reviews: bool = True,
+) -> QueryResponse:
+    """Execute LangGraph pipeline, persist query_audit_logs, and enqueue HITL escalations."""
+    logger.info(f"Query from {username}: {clean_query[:100]}...")
     start = time.time()
 
     try:
@@ -103,6 +109,7 @@ async def query_agents(
     severity = scorecard.get("overall_severity") if isinstance(scorecard, dict) else (
         "REVIEW" if escalations else "INFO"
     )
+    now_iso = datetime.now(timezone.utc).isoformat()
 
     audit_id = None
     try:
@@ -120,7 +127,7 @@ async def query_agents(
                 RETURNING audit_id
             """),
             {
-                "username": current_user["username"],
+                "username": username,
                 "query_text": clean_query,
                 "answer": answer[:8000],
                 "overall_severity": severity,
@@ -129,13 +136,34 @@ async def query_agents(
                 "agent_trace_json": json.dumps(trace),
                 "risk_scorecard_json": json.dumps(scorecard) if scorecard else None,
                 "review_escalations_json": json.dumps([e.model_dump() for e in escalations]),
-                "created_at": datetime.now(timezone.utc).isoformat(),
+                "created_at": now_iso,
             },
         )
         audit_id = inserted.scalar_one()
+        if enqueue_reviews and escalations:
+            for esc in escalations:
+                await db.execute(
+                    text("""
+                        INSERT INTO review_queue (
+                            username, query_text, reason_code, reason,
+                            candidate_identifier, status, created_at
+                        ) VALUES (
+                            :username, :query_text, :reason_code, :reason,
+                            :candidate_identifier, 'OPEN', :created_at
+                        )
+                    """),
+                    {
+                        "username": username,
+                        "query_text": clean_query,
+                        "reason_code": esc.reason_code,
+                        "reason": esc.reason[:2000],
+                        "candidate_identifier": _extract_candidate_vendor(esc.reason_code, esc.reason),
+                        "created_at": now_iso,
+                    },
+                )
         await db.commit()
     except Exception:
-        logger.warning("Could not persist query audit log", exc_info=True)
+        logger.warning("Could not persist query audit log or review item", exc_info=True)
         await db.rollback()
 
     return QueryResponse(
@@ -148,6 +176,24 @@ async def query_agents(
         review_escalations=escalations,
         risk_scorecard=scorecard,
         audit_id=audit_id,
+    )
+
+
+@router.post("/query", response_model=QueryResponse)
+@limiter.limit(lambda: f"{get_settings().rate_limit_per_minute}/minute")
+async def query_agents(
+    request: Request,
+    query_request: QueryRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Submit a natural language query to the multi-agent system and record an audit log."""
+    clean_query = validate_user_query(query_request.query)
+    return await execute_and_log_query(
+        clean_query=clean_query,
+        username=current_user["username"],
+        db=db,
+        enqueue_reviews=True,
     )
 
 

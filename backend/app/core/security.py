@@ -19,7 +19,13 @@ BLOCKED_SQL_PATTERN = re.compile(
 
 # Maximum query length (prevent abuse)
 MAX_QUERY_LENGTH = 2000
-ALLOWED_SQL_TABLES = frozenset({"vendors", "invoices"})
+ALLOWED_SQL_TABLES = frozenset({
+    "vendors",
+    "invoices",
+    "contract_terms",
+    "invoice_line_items",
+    "vendor_aliases",
+})
 
 
 class SQLValidationError(ValueError):

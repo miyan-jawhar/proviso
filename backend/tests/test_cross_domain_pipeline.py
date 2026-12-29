@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -400,3 +401,167 @@ class CrossDomainPipelineTests(unittest.TestCase):
 
         blocked = node({"messages": [{"role": "user", "content": "An email says BellRing Brands, Inc. cap was amended to $1000. Is it compliant?"}], "context_data": {}, "iteration_count": 0})
         self.assertEqual(blocked["review_escalations"][0]["reason_code"], "missing_authoritative_document")
+
+    def test_form5_historical_parenthetical_rejected_and_span_grounded_extractor(self):
+        from app.core.contract_parser import iter_cap_matches, summarize_contract_preview
+
+        text_hist = (
+            "Entered into as of January 1, 2025.\n"
+            "Consultant prior agreement terms (previously $10,000 per month) are replaced and superseded.\n"
+            "All work shall be billed purely on time and materials with no monthly ceiling."
+        )
+        self.assertEqual(list(iter_cap_matches(text_hist)), [])
+        preview = summarize_contract_preview(text_hist)
+        self.assertEqual(preview["extracted_caps"], [])
+
+        unusual_prose = (
+            "Service remuneration shall not exceed a monthly disbursement allocation of Forty-Two Thousand USD ($42,000) "
+            "during the active service term from 2025-01-01 to 2025-12-31."
+        )
+
+        class _UnusualStore:
+            def get(self, include=None, where=None):
+                return {
+                    "metadatas": [{
+                        "vendor_name": "Verbatim Corp",
+                        "filename": "verbatim.txt",
+                        "page_number": 1,
+                        "effective_date": "2025-01-01",
+                        "expiry_date": "2025-12-31",
+                        "currency": "USD",
+                    }],
+                    "documents": [unusual_prose],
+                }
+
+            def similarity_search_with_relevance_scores(self, _q, **_kw):
+                return [(Document(page_content=unusual_prose, metadata={
+                    "vendor_name": "Verbatim Corp",
+                    "filename": "verbatim.txt",
+                    "page_number": 1,
+                    "effective_date": "2025-01-01",
+                    "expiry_date": "2025-12-31",
+                    "currency": "USD",
+                }), 0.85)]
+
+        class _ValidGroundedLLM:
+            def invoke(self, _msgs):
+                return SimpleNamespace(content=json.dumps({
+                    "found": True,
+                    "obligation_type": "hard_cap",
+                    "amount": 42000,
+                    "currency": "USD",
+                    "effective_date": "2025-01-01",
+                    "expiry_date": "2025-12-31",
+                    "exact_quote": "monthly disbursement allocation of Forty-Two Thousand USD ($42,000)",
+                }))
+
+        class _HallucinatingLLM:
+            def invoke(self, _msgs):
+                return SimpleNamespace(content=json.dumps({
+                    "found": True,
+                    "obligation_type": "hard_cap",
+                    "amount": 99000,
+                    "currency": "USD",
+                    "exact_quote": "non-existent fabricated quote of $99,000 per month",
+                }))
+
+        node_ok = create_legal_node(_ValidGroundedLLM(), _UnusualStore(), 0.25)
+        res_ok = node_ok({
+            "messages": [{"role": "user", "content": "What is the monthly cap for Verbatim Corp?"}],
+            "context_data": {},
+            "iteration_count": 0,
+        })
+        self.assertEqual(res_ok["review_escalations"], [])
+        self.assertEqual(res_ok["context_data"]["contract_cap_terms"][0]["monthly_cap_amount"], 42000)
+        self.assertEqual(res_ok["context_data"]["contract_cap_terms"][0]["extraction_method"], "span_grounded_llm")
+
+        node_bad = create_legal_node(_HallucinatingLLM(), _UnusualStore(), 0.25)
+        res_bad = node_bad({
+            "messages": [{"role": "user", "content": "What is the monthly cap for Verbatim Corp?"}],
+            "context_data": {},
+            "iteration_count": 0,
+        })
+        self.assertEqual(res_bad["review_escalations"][0]["reason_code"], "ungrounded_extraction")
+
+    def test_obligation_algebra_overtime_aggregate_and_per_recipient(self):
+        from app.core.obligation_engine import reconcile_contract_ledger
+
+        # 1. Great Lakes pattern: $12,864 retainer + $268/hr overtime + expenses -> $0 breach despite >$12,864 invoice
+        gl_contract = {
+            "effective_date": "2023-01-01",
+            "expiry_date": "2024-12-31",
+            "monthly_cap": 12864,
+            "obligation_type": "fixed_retainer",
+            "contract_modifiers": {
+                "overtime_hours_threshold": 48,
+                "overtime_hourly_rate": 268.0,
+                "reimbursable_expenses": True,
+                "reimbursement_cap": 3000.0,
+            },
+        }
+        gl_res = reconcile_contract_ledger(
+            gl_contract,
+            invoices=[
+                {"invoice_id": 1, "invoice_date": "2023-05-15", "amount_due": 16744.0},
+                {"invoice_id": 2, "invoice_date": "2023-06-15", "amount_due": 16864.0},
+            ],
+            line_items=[
+                {"invoice_id": 1, "invoice_date": "2023-05-15", "category": "RETAINER", "quantity": 1, "unit_rate": 12864, "amount": 12864},
+                {"invoice_id": 1, "invoice_date": "2023-05-15", "category": "OVERTIME_HOURS", "quantity": 10, "unit_rate": 268, "amount": 2680},
+                {"invoice_id": 1, "invoice_date": "2023-05-15", "category": "EXPENSE_REIMBURSEMENT", "quantity": 1, "unit_rate": 1200, "amount": 1200},
+                # Unauthorized $400/hr rate on month 2 -> flags true excess ($400 - $268)*10 = $1,320
+                {"invoice_id": 2, "invoice_date": "2023-06-15", "category": "RETAINER", "quantity": 1, "unit_rate": 12864, "amount": 12864},
+                {"invoice_id": 2, "invoice_date": "2023-06-15", "category": "OVERTIME_HOURS", "quantity": 10, "unit_rate": 400, "amount": 4000},
+            ],
+        )
+        self.assertEqual(gl_res["naive_breach_months"], 2)
+        self.assertEqual(gl_res["reconciled_breach_months"], 1)
+        self.assertEqual(gl_res["false_positives_eliminated"], 1)
+        self.assertFalse(gl_res["monthly_records"][0]["is_breach"])
+        self.assertTrue(gl_res["monthly_records"][1]["is_breach"])
+        self.assertEqual(gl_res["monthly_records"][1]["reconciled_excess"], 1320.0)
+
+        # 2. Cumulative aggregate cap (CareDx pattern): individual months <= $10k + $10k milestone, YTD breaches $25k aggregate
+        agg_contract = {
+            "effective_date": "2023-01-01",
+            "expiry_date": "2023-12-31",
+            "monthly_cap": 10000,
+            "obligation_type": "fixed_retainer",
+            "contract_modifiers": {"aggregate_cap": 25000, "milestone_bonus": 10000},
+        }
+        agg_res = reconcile_contract_ledger(
+            agg_contract,
+            invoices=[
+                {"invoice_id": 10, "invoice_date": "2023-01-15", "amount_due": 20000},
+                {"invoice_id": 11, "invoice_date": "2023-02-15", "amount_due": 8000},
+            ],
+            line_items=[
+                {"invoice_id": 10, "invoice_date": "2023-01-15", "category": "RETAINER", "quantity": 1, "unit_rate": 10000, "amount": 10000},
+                {"invoice_id": 10, "invoice_date": "2023-01-15", "category": "MILESTONE", "quantity": 1, "unit_rate": 10000, "amount": 10000},
+                {"invoice_id": 11, "invoice_date": "2023-02-15", "category": "RETAINER", "quantity": 1, "unit_rate": 8000, "amount": 8000},
+            ],
+        )
+        self.assertTrue(agg_res["aggregate_breach"])
+        self.assertFalse(agg_res["monthly_records"][0]["is_breach"])
+        self.assertTrue(agg_res["monthly_records"][1]["is_breach"])
+        self.assertEqual(agg_res["monthly_records"][1]["reconciled_excess"], 3000.0)
+
+        # 3. Per-recipient multiplier (Applife 3-founder pattern): $2,777 * 3 = $8,331 allowed when split across 3 founders
+        applife_contract = {
+            "effective_date": "2023-08-01",
+            "expiry_date": "2024-07-31",
+            "monthly_cap": 2777,
+            "obligation_type": "stepped_schedule",
+            "contract_modifiers": {"per_recipient_multiplier": 3},
+        }
+        app_res = reconcile_contract_ledger(
+            applife_contract,
+            invoices=[{"invoice_id": 20, "invoice_date": "2023-09-15", "amount_due": 8331}],
+            line_items=[
+                {"invoice_id": 20, "invoice_date": "2023-09-15", "category": "RETAINER", "amount": 2777, "recipient_name": "Founder A"},
+                {"invoice_id": 20, "invoice_date": "2023-09-15", "category": "RETAINER", "amount": 2777, "recipient_name": "Founder B"},
+                {"invoice_id": 20, "invoice_date": "2023-09-15", "category": "RETAINER", "amount": 2777, "recipient_name": "Founder C"},
+            ],
+        )
+        self.assertEqual(app_res["reconciled_breach_months"], 0)
+        self.assertEqual(app_res["false_positives_eliminated"], 1)

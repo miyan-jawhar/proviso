@@ -126,3 +126,40 @@ class ContractIngestResponse(BaseModel):
 class InvoiceUploadResponse(BaseModel):
     inserted_invoices: int
     vendors_updated: list[str] = []
+
+
+# ── HITL Review & Governed Alias Schemas ───────────────────────────
+class ApproveAliasRequest(BaseModel):
+    alias_name: Optional[str] = Field(default=None, max_length=255)
+    canonical_vendor_id: int
+    evidence_note: str = Field(..., min_length=3, max_length=1000)
+    rerun_query: bool = True
+
+
+class DismissReviewRequest(BaseModel):
+    resolution_note: str = Field(..., min_length=3, max_length=1000)
+
+
+class VendorAliasRecord(BaseModel):
+    alias_id: int
+    alias_display: str
+    canonical_vendor_id: int
+    canonical_vendor_name: str
+    evidence_note: str
+    approved_by: str
+    created_at: str
+
+
+class ReviewQueueItem(BaseModel):
+    review_id: int
+    username: str
+    query_text: str
+    reason_code: str
+    reason: str
+    candidate_identifier: Optional[str] = None
+    status: str
+    resolution_note: Optional[str] = None
+    resolved_by: Optional[str] = None
+    resolved_audit_id: Optional[int] = None
+    created_at: str
+    resolved_at: Optional[str] = None

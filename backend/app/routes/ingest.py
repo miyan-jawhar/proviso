@@ -24,6 +24,7 @@ from app.config import get_settings
 from app.core.auth import get_current_user
 from app.core.contract_parser import extract_contract_dates, summarize_contract_preview
 from app.core.entity_matching import vendor_name_profile
+from app.core.persistence import bump_inventory_version_sync
 from app.core.rate_limit import limiter
 from app.schemas import ContractIngestResponse, InvoiceUploadResponse
 
@@ -31,6 +32,14 @@ router = APIRouter(tags=["Ingestion"])
 
 _MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 _ALLOWED_STATUSES = {"PAID", "PENDING", "OVERDUE"}
+_ALLOWED_LINE_CATEGORIES = {
+    "RETAINER",
+    "FIXED_FEE",
+    "OVERTIME_HOURS",
+    "EXPENSE_REIMBURSEMENT",
+    "MILESTONE",
+    "DEPOSIT",
+}
 
 _vectorstore_cache = None
 _vectorstore_lock = threading.Lock()
@@ -109,6 +118,34 @@ def _ensure_ledger_schema(conn, dialect: str) -> None:
             updated_at VARCHAR(50)
         )
     """))
+    if dialect == "sqlite":
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS invoice_line_items (
+                line_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                invoice_id INTEGER NOT NULL,
+                vendor_id INTEGER NOT NULL,
+                invoice_date DATE NOT NULL,
+                category VARCHAR(50) NOT NULL DEFAULT 'FIXED_FEE',
+                quantity FLOAT NOT NULL DEFAULT 1.0,
+                unit_rate FLOAT NOT NULL DEFAULT 0.0,
+                amount FLOAT NOT NULL,
+                recipient_name VARCHAR(255)
+            )
+        """))
+    else:
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS invoice_line_items (
+                line_id SERIAL PRIMARY KEY,
+                invoice_id INTEGER NOT NULL REFERENCES invoices(invoice_id),
+                vendor_id INTEGER NOT NULL,
+                invoice_date DATE NOT NULL,
+                category VARCHAR(50) NOT NULL DEFAULT 'FIXED_FEE',
+                quantity FLOAT NOT NULL DEFAULT 1.0,
+                unit_rate FLOAT NOT NULL DEFAULT 0.0,
+                amount FLOAT NOT NULL,
+                recipient_name VARCHAR(255)
+            )
+        """))
 
 
 def _get_or_create_vendor(
@@ -291,6 +328,7 @@ def _ingest_contract_sync(
                     currency=currency,
                     preview=preview,
                 )
+                bump_inventory_version_sync(conn, datetime.now(timezone.utc).isoformat())
         finally:
             engine.dispose()
 
@@ -353,6 +391,7 @@ def _upload_invoices_sync(parsed_rows: list[dict[str, Any]]) -> InvoiceUploadRes
                 )
                 vendor_ids: dict[str, int] = {}
                 insert_payload: list[dict[str, Any]] = []
+                line_item_payload: list[dict[str, Any]] = []
                 for item in parsed_rows:
                     vname = item["vendor_name"]
                     if vname not in vendor_ids:
@@ -360,13 +399,25 @@ def _upload_invoices_sync(parsed_rows: list[dict[str, Any]]) -> InvoiceUploadRes
                         vendor_ids[vname] = vid
                         vendors_touched.add(canonical_name)
                     inv_dt = item["invoice_date"]
+                    dt_val = inv_dt.isoformat() if is_sqlite else inv_dt
                     insert_payload.append({
                         "invoice_id": next_inv_id,
                         "vendor_id": vendor_ids[vname],
-                        "invoice_date": inv_dt.isoformat() if is_sqlite else inv_dt,
+                        "invoice_date": dt_val,
                         "amount_due": item["amount_due"],
                         "payment_status": item["payment_status"],
                     })
+                    if item.get("category"):
+                        line_item_payload.append({
+                            "invoice_id": next_inv_id,
+                            "vendor_id": vendor_ids[vname],
+                            "invoice_date": dt_val,
+                            "category": item["category"],
+                            "quantity": item["quantity"],
+                            "unit_rate": item["unit_rate"],
+                            "amount": item["amount_due"],
+                            "recipient_name": item.get("recipient_name") or None,
+                        })
                     next_inv_id += 1
                 conn.execute(
                     text("""
@@ -375,6 +426,19 @@ def _upload_invoices_sync(parsed_rows: list[dict[str, Any]]) -> InvoiceUploadRes
                     """),
                     insert_payload,
                 )
+                if line_item_payload:
+                    conn.execute(
+                        text("""
+                            INSERT INTO invoice_line_items (
+                                invoice_id, vendor_id, invoice_date, category,
+                                quantity, unit_rate, amount, recipient_name
+                            ) VALUES (
+                                :invoice_id, :vendor_id, :invoice_date, :category,
+                                :quantity, :unit_rate, :amount, :recipient_name
+                            )
+                        """),
+                        line_item_payload,
+                    )
         finally:
             engine.dispose()
 
@@ -460,11 +524,22 @@ async def upload_invoices(
         status_val = (row.get("payment_status") or "PENDING").strip().upper()
         if status_val not in _ALLOWED_STATUSES:
             status_val = "PENDING"
+        raw_cat = (row.get("category") or "").strip().upper()
+        category = raw_cat if raw_cat in _ALLOWED_LINE_CATEGORIES else None
+        try:
+            qty = float(row["quantity"]) if row.get("quantity") not in (None, "") else 1.0
+            unit_rate = float(row["unit_rate"]) if row.get("unit_rate") not in (None, "") else amount
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid quantity or unit_rate value.") from exc
         parsed_rows.append({
             "vendor_name": vname,
             "invoice_date": inv_date,
             "amount_due": amount,
             "payment_status": status_val,
+            "category": category,
+            "quantity": qty,
+            "unit_rate": unit_rate,
+            "recipient_name": (row.get("recipient_name") or "").strip(),
         })
 
     if not parsed_rows:

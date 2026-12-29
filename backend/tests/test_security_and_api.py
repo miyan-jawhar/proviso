@@ -368,7 +368,11 @@ class SecurityAndAnalyticsAPITests(unittest.TestCase):
         asyncio.run(_ensure_postgres_readonly_role(_FakeConn(), settings))
         joined = "\n".join(executed)
         self.assertIn("CREATE ROLE readonly_agent", joined)
-        self.assertIn("GRANT SELECT ON TABLE vendors, invoices, contract_terms TO readonly_agent", joined)
+        self.assertIn(
+            "GRANT SELECT ON TABLE vendors, invoices, contract_terms, "
+            "invoice_line_items, vendor_aliases, system_state TO readonly_agent",
+            joined,
+        )
         self.assertNotIn("users", joined)
 
     def test_postgres_dialect_sql_and_http_chroma_configuration(self):
@@ -406,4 +410,139 @@ class SecurityAndAnalyticsAPITests(unittest.TestCase):
         self.assertEqual(exp, "2025-07-29")
         terms = _extract_contract_cap_terms([(Document(page_content=txt, metadata={"vendor_name": "Stepped Co", "filename": "s.txt", "page_number": 1}), 0.9)])
         self.assertEqual(sorted({t["monthly_cap_amount"] for t in terms}), [2777, 5555])
+
+    def test_hitl_alias_approval_and_line_item_csv_reconciliation(self):
+        class _MemoryStore:
+            def __init__(self):
+                self._texts: list[str] = []
+                self._metas: list[dict] = []
+
+            def add_texts(self, texts, metadatas=None, ids=None):
+                self._texts.extend(texts)
+                self._metas.extend(metadatas or [{} for _ in texts])
+
+            def get(self, include=None, where=None):
+                indices = range(len(self._metas))
+                if where and "vendor_name" in where:
+                    indices = [i for i in indices if self._metas[i].get("vendor_name") == where["vendor_name"]]
+                return {
+                    "documents": [self._texts[i] for i in indices],
+                    "metadatas": [self._metas[i] for i in indices],
+                }
+
+            def similarity_search_with_relevance_scores(self, _query, k=6, filter=None):
+                indices = range(len(self._metas))
+                if filter and "vendor_name" in filter:
+                    indices = [i for i in indices if self._metas[i].get("vendor_name") == filter["vendor_name"]]
+                return [(Document(page_content=self._texts[i], metadata=self._metas[i]), 0.91) for i in list(indices)[:k]]
+
+        mem_store = _MemoryStore()
+        with TestClient(app) as client:
+            reg = client.post("/auth/register", json={
+                "username": "hitl_auditor",
+                "password": "password123",
+                "full_name": "HITL Auditor",
+            })
+            self.assertEqual(reg.status_code, 201)
+            headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+            settings = get_settings()
+
+            with patch("app.routes.ingest._get_vectorstore", return_value=mem_store):
+                # Build real graph with deterministic memory store cleanly
+                from app.agents.finance_agent import create_finance_node
+                from app.agents.legal_agent import create_legal_node
+                from app.agents.risk_synthesizer import create_risk_synthesizer_node
+                from app.agents.supervisor import create_supervisor_node
+                from langgraph.graph import END, StateGraph
+
+                wf = StateGraph(AgentState)
+                wf.add_node("supervisor", create_supervisor_node(None))
+                wf.add_node("legal_agent", create_legal_node(None, mem_store, 0.25, settings.database_readonly_url))
+                wf.add_node("finance_agent", create_finance_node(None, settings.database_readonly_url))
+                wf.add_node("risk_synthesizer", create_risk_synthesizer_node(None))
+                wf.add_conditional_edges(
+                    "supervisor",
+                    lambda s: END if s.get("next_node") == "FINISH" else s.get("next_node"),
+                    {"legal_agent": "legal_agent", "finance_agent": "finance_agent", "risk_synthesizer": "risk_synthesizer", END: END},
+                )
+                wf.add_edge("legal_agent", "supervisor")
+                wf.add_edge("finance_agent", "supervisor")
+                wf.add_edge("risk_synthesizer", "supervisor")
+                wf.set_entry_point("supervisor")
+                test_graph = wf.compile()
+
+                import app.routes.query as query_route
+                with patch.object(query_route, "_get_graph", return_value=test_graph):
+                    contract_txt = (
+                        b"MASTER CONSULTING AGREEMENT\n"
+                        b"Between: Client Corp And: Alpha Cloud Holdings Inc.\n"
+                        b"Effective as of January 1, 2025 through December 31, 2025.\n"
+                        b"Consultant monthly retainer fee of USD 10,000 per month, plus overtime hours over 40 hours per month at $250/hr.\n"
+                    )
+                    ing = client.post(
+                        "/contracts/ingest",
+                        files={"file": ("alpha_retainer.txt", contract_txt, "text/plain")},
+                        data={"vendor_name": "Alpha Cloud Holdings Inc.", "currency": "USD"},
+                        headers=headers,
+                    )
+                    self.assertEqual(ing.status_code, 200, ing.text)
+                    canon_vid = ing.json()["vendor_id"]
+
+                    # Upload multi-line CSV: 2025-02 has authorized retainer + OT (no breach); 2025-03 has unapproved overage
+                    csv_bytes = (
+                        "vendor_name,invoice_date,amount_due,payment_status,category,quantity,unit_rate\n"
+                        "Alpha Cloud Holdings Inc.,2025-02-10,10000.00,PAID,RETAINER,1,10000\n"
+                        "Alpha Cloud Holdings Inc.,2025-02-15,2500.00,PAID,OVERTIME_HOURS,10,250\n"
+                    ).encode("utf-8")
+                    up = client.post(
+                        "/invoices/upload",
+                        files={"file": ("alpha_lines.csv", csv_bytes, "text/csv")},
+                        headers=headers,
+                    )
+                    self.assertEqual(up.status_code, 200, up.text)
+
+                    # Check /analytics/cost-overview eliminates the naive flat retainer false positive cleanly
+                    cov = client.get("/analytics/cost-overview", headers=headers)
+                    self.assertEqual(cov.status_code, 200)
+                    summary = cov.json()["reconciliation_summary"]
+                    self.assertGreaterEqual(summary["false_positives_eliminated"], 1)
+
+                    # Query with unapproved shorthand "Alpha Cloud" -> escalates & creates OPEN review queue entry
+                    q1 = client.post(
+                        "/query",
+                        json={"query": "Are we overpaying Alpha Cloud based on their contract terms?"},
+                        headers=headers,
+                    )
+                    self.assertEqual(q1.status_code, 200, q1.text)
+                    self.assertEqual(q1.json()["review_escalations"][0]["reason_code"], "unrecognized_vendor_identifier")
+
+                    revs = client.get("/reviews", params={"status": "OPEN"}, headers=headers)
+                    self.assertEqual(revs.status_code, 200)
+                    open_items = revs.json()["records"]
+                    self.assertEqual(len(open_items), 1)
+                    review_id = open_items[0]["review_id"]
+                    self.assertEqual(open_items[0]["candidate_identifier"], "Alpha Cloud")
+
+                    # Approve alias & trigger one-click re-audit
+                    app_res = client.post(
+                        f"/reviews/{review_id}/approve-alias",
+                        json={
+                            "alias_name": "Alpha Cloud",
+                            "canonical_vendor_id": canon_vid,
+                            "evidence_note": "Approved MSA DBA mapping",
+                            "rerun_query": True,
+                        },
+                        headers=headers,
+                    )
+                    self.assertEqual(app_res.status_code, 200, app_res.text)
+                    body = app_res.json()
+                    self.assertEqual(body["status"], "APPROVED_ALIAS")
+                    rerun = body["rerun_result"]
+                    self.assertEqual(rerun["review_escalations"], [])
+                    self.assertEqual(rerun["risk_scorecard"]["overall_severity"], "LOW")
+                    self.assertIn("Alias Provenance", rerun["answer"])
+
+                    aliases = client.get("/aliases", headers=headers)
+                    self.assertEqual(aliases.status_code, 200)
+                    self.assertEqual(len(aliases.json()["records"]), 1)
 

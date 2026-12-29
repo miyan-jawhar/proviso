@@ -58,7 +58,10 @@ async def _ensure_postgres_readonly_role(connection, settings) -> None:
         await connection.execute(text(f"GRANT CONNECT ON DATABASE {db_name} TO {ro_user}"))
         await connection.execute(text(f"GRANT USAGE ON SCHEMA public TO {ro_user}"))
         await connection.execute(
-            text(f"GRANT SELECT ON TABLE vendors, invoices, contract_terms TO {ro_user}")
+            text(
+                f"GRANT SELECT ON TABLE vendors, invoices, contract_terms, "
+                f"invoice_line_items, vendor_aliases, system_state TO {ro_user}"
+            )
         )
     except Exception as exc:
         logger.warning("Could not provision PostgreSQL read-only role '%s': %s", ro_user, exc)
@@ -153,6 +156,58 @@ async def ensure_persistence_schema(settings=None) -> None:
                         review_escalations_json TEXT,
                         created_at VARCHAR(50) NOT NULL
                     )
+                """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS invoice_line_items (
+                        line_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        invoice_id INTEGER NOT NULL,
+                        vendor_id INTEGER NOT NULL,
+                        invoice_date DATE NOT NULL,
+                        category VARCHAR(50) NOT NULL DEFAULT 'FIXED_FEE',
+                        quantity FLOAT NOT NULL DEFAULT 1.0,
+                        unit_rate FLOAT NOT NULL DEFAULT 0.0,
+                        amount FLOAT NOT NULL,
+                        recipient_name VARCHAR(255)
+                    )
+                """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS vendor_aliases (
+                        alias_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        alias_display VARCHAR(255) NOT NULL,
+                        alias_normalized VARCHAR(255) UNIQUE NOT NULL,
+                        canonical_vendor_id INTEGER NOT NULL,
+                        canonical_vendor_name VARCHAR(255) NOT NULL,
+                        evidence_note VARCHAR(1000) NOT NULL,
+                        approved_by VARCHAR(100) NOT NULL,
+                        created_at VARCHAR(50) NOT NULL
+                    )
+                """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS review_queue (
+                        review_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        username VARCHAR(100) NOT NULL,
+                        query_text VARCHAR(2000) NOT NULL,
+                        reason_code VARCHAR(100) NOT NULL,
+                        reason VARCHAR(2000) NOT NULL,
+                        candidate_identifier VARCHAR(255),
+                        status VARCHAR(30) NOT NULL DEFAULT 'OPEN',
+                        resolution_note VARCHAR(1000),
+                        resolved_by VARCHAR(100),
+                        resolved_audit_id INTEGER,
+                        created_at VARCHAR(50) NOT NULL,
+                        resolved_at VARCHAR(50)
+                    )
+                """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS system_state (
+                        state_key VARCHAR(64) PRIMARY KEY,
+                        state_value VARCHAR(255) NOT NULL,
+                        updated_at VARCHAR(50)
+                    )
+                """))
+                await connection.execute(text("""
+                    INSERT OR IGNORE INTO system_state (state_key, state_value, updated_at)
+                    VALUES ('inventory_version', '1', '')
                 """))
 
                 user_columns = {
@@ -253,6 +308,59 @@ async def ensure_persistence_schema(settings=None) -> None:
                         created_at VARCHAR(50) NOT NULL
                     )
                 """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS invoice_line_items (
+                        line_id SERIAL PRIMARY KEY,
+                        invoice_id INTEGER NOT NULL REFERENCES invoices(invoice_id),
+                        vendor_id INTEGER NOT NULL,
+                        invoice_date DATE NOT NULL,
+                        category VARCHAR(50) NOT NULL DEFAULT 'FIXED_FEE',
+                        quantity FLOAT NOT NULL DEFAULT 1.0,
+                        unit_rate FLOAT NOT NULL DEFAULT 0.0,
+                        amount FLOAT NOT NULL,
+                        recipient_name VARCHAR(255)
+                    )
+                """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS vendor_aliases (
+                        alias_id SERIAL PRIMARY KEY,
+                        alias_display VARCHAR(255) NOT NULL,
+                        alias_normalized VARCHAR(255) UNIQUE NOT NULL,
+                        canonical_vendor_id INTEGER NOT NULL,
+                        canonical_vendor_name VARCHAR(255) NOT NULL,
+                        evidence_note VARCHAR(1000) NOT NULL,
+                        approved_by VARCHAR(100) NOT NULL,
+                        created_at VARCHAR(50) NOT NULL
+                    )
+                """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS review_queue (
+                        review_id SERIAL PRIMARY KEY,
+                        username VARCHAR(100) NOT NULL,
+                        query_text VARCHAR(2000) NOT NULL,
+                        reason_code VARCHAR(100) NOT NULL,
+                        reason VARCHAR(2000) NOT NULL,
+                        candidate_identifier VARCHAR(255),
+                        status VARCHAR(30) NOT NULL DEFAULT 'OPEN',
+                        resolution_note VARCHAR(1000),
+                        resolved_by VARCHAR(100),
+                        resolved_audit_id INTEGER,
+                        created_at VARCHAR(50) NOT NULL,
+                        resolved_at VARCHAR(50)
+                    )
+                """))
+                await connection.execute(text("""
+                    CREATE TABLE IF NOT EXISTS system_state (
+                        state_key VARCHAR(64) PRIMARY KEY,
+                        state_value VARCHAR(255) NOT NULL,
+                        updated_at VARCHAR(50)
+                    )
+                """))
+                await connection.execute(text("""
+                    INSERT INTO system_state (state_key, state_value, updated_at)
+                    VALUES ('inventory_version', '1', '')
+                    ON CONFLICT (state_key) DO NOTHING
+                """))
                 await connection.execute(text(
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active INTEGER NOT NULL DEFAULT 1"
                 ))
@@ -284,3 +392,58 @@ async def ensure_persistence_schema(settings=None) -> None:
                     })
     finally:
         await engine.dispose()
+
+
+def normalize_alias_key(text_value: str) -> str:
+    """Canonical lowercase normalized alias lookup key preserving legal suffixes."""
+    from app.core.entity_matching import vendor_name_profile
+
+    base_tokens, legal_tokens = vendor_name_profile(text_value)
+    return "|".join([",".join(sorted(base_tokens)), ",".join(sorted(legal_tokens))])
+
+
+def bump_inventory_version_sync(connection, timestamp_iso: str) -> int:
+    """Increment SQL inventory_version cleanly so multi-worker caches refresh."""
+    connection.execute(text("""
+        CREATE TABLE IF NOT EXISTS system_state (
+            state_key VARCHAR(64) PRIMARY KEY,
+            state_value VARCHAR(255) NOT NULL,
+            updated_at VARCHAR(50)
+        )
+    """))
+    row = connection.execute(
+        text("SELECT state_value FROM system_state WHERE state_key = 'inventory_version'")
+    ).first()
+    next_version = (int(row[0]) + 1) if row and str(row[0]).isdigit() else 2
+    connection.execute(
+        text("""
+            INSERT INTO system_state (state_key, state_value, updated_at)
+            VALUES ('inventory_version', :val, :ts)
+            ON CONFLICT(state_key) DO UPDATE SET
+                state_value = excluded.state_value,
+                updated_at = excluded.updated_at
+        """),
+        {"val": str(next_version), "ts": timestamp_iso},
+    )
+    return next_version
+
+
+async def bump_inventory_version_async(connection, timestamp_iso: str) -> int:
+    """Async counterpart to bump SQL inventory_version across workers."""
+    row = (
+        await connection.execute(
+            text("SELECT state_value FROM system_state WHERE state_key = 'inventory_version'")
+        )
+    ).first()
+    next_version = (int(row[0]) + 1) if row and str(row[0]).isdigit() else 2
+    await connection.execute(
+        text("""
+            INSERT INTO system_state (state_key, state_value, updated_at)
+            VALUES ('inventory_version', :val, :ts)
+            ON CONFLICT(state_key) DO UPDATE SET
+                state_value = excluded.state_value,
+                updated_at = excluded.updated_at
+        """),
+        {"val": str(next_version), "ts": timestamp_iso},
+    )
+    return next_version

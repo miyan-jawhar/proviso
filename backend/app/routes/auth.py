@@ -134,7 +134,7 @@ async def refresh_token(request: Request, body: TokenRefresh, db: AsyncSession =
         text("UPDATE refresh_tokens SET revoked = 1 WHERE jti = :jti AND revoked = 0"),
         {"jti": str(jti)},
     )
-    if consumed.rowcount == 0:
+    if getattr(consumed, "rowcount", None) == 0:
         await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

@@ -7,6 +7,7 @@ FastAPI Application Entry Point
 import logging
 import time
 from contextlib import asynccontextmanager
+from typing import Any, cast
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,7 +18,7 @@ from slowapi.errors import RateLimitExceeded
 from app.config import get_settings
 from app.core.persistence import ensure_persistence_schema
 from app.core.rate_limit import limiter
-from app.routes import auth, feedback, health, ingest, query
+from app.routes import auth, feedback, health, ingest, query, reviews
 
 # ── Logging ────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -67,7 +68,7 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_exception_handler(RateLimitExceeded, cast(Any, _rate_limit_exceeded_handler))
 
 # ── CORS ───────────────────────────────────────────────────────────
 app.add_middleware(
@@ -108,6 +109,7 @@ app.include_router(auth.router)
 app.include_router(query.router)
 app.include_router(feedback.router)
 app.include_router(ingest.router)
+app.include_router(reviews.router)
 app.include_router(health.router)
 
 

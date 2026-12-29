@@ -16,6 +16,7 @@ from sqlalchemy.pool import NullPool
 from app.config import DATA_DIR, get_settings
 from app.core.auth import get_current_user
 from app.core.cap_compliance import _resolve_tier_cap
+from app.core.obligation_engine import reconcile_contract_ledger
 
 router = APIRouter(tags=["System"])
 
@@ -76,6 +77,33 @@ def _load_sql_contract_terms(conn) -> dict[int, dict[str, Any]]:
             "include_gdpr": bool(row["include_gdpr"]),
         }
     return result
+
+
+def _load_sql_line_items(conn) -> dict[int, list[dict[str, Any]]]:
+    """Read structured invoice_line_items by vendor_id; degrade cleanly if absent."""
+    try:
+        rows = conn.execute(text("""
+            SELECT invoice_id, vendor_id, invoice_date, category,
+                   quantity, unit_rate, amount, recipient_name
+            FROM invoice_line_items
+            ORDER BY invoice_date, line_id
+        """)).mappings().all()
+    except Exception:
+        return {}
+
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for row in rows:
+        grouped.setdefault(int(row["vendor_id"]), []).append({
+            "invoice_id": int(row["invoice_id"]),
+            "vendor_id": int(row["vendor_id"]),
+            "invoice_date": str(row["invoice_date"])[:10],
+            "category": str(row["category"]),
+            "quantity": float(row["quantity"] or 1.0),
+            "unit_rate": float(row["unit_rate"] or 0.0),
+            "amount": float(row["amount"] or 0.0),
+            "recipient_name": row["recipient_name"] or "",
+        })
+    return grouped
 
 
 def _merge_vendor_contract_meta(
@@ -282,6 +310,7 @@ async def cost_overview(
     try:
         with engine.connect() as conn:
             sql_terms = _load_sql_contract_terms(conn)
+            line_items_by_vendor = _load_sql_line_items(conn)
             vendors_rows = conn.execute(
                 text("SELECT vendor_id, vendor_name FROM vendors ORDER BY vendor_id")
             ).mappings().all()
@@ -300,6 +329,10 @@ async def cost_overview(
 
             # Aggregate monthly totals per contract-valid vendor strictly in SQL
             monthly_records: list[dict[str, Any]] = []
+            naive_breach_months_total = 0
+            reconciled_breach_months_total = 0
+            false_positives_eliminated_total = 0
+
             for vrow in vendors_rows:
                 vid = int(vrow["vendor_id"])
                 vname = str(vrow["vendor_name"])
@@ -307,10 +340,59 @@ async def cost_overview(
                 eff = meta.get("effective_date")
                 exp = meta.get("expiry_date")
                 cap_val = meta.get("monthly_cap")
+                v_currency = str(meta.get("currency") or "INR")
                 if not eff or not exp or cap_val is None or float(cap_val) <= 0:
                     continue
                 eff_param = eff if is_sqlite else date.fromisoformat(str(eff)[:10])
                 exp_param = exp if is_sqlite else date.fromisoformat(str(exp)[:10])
+                contract_spec = {
+                    "vendor_id": vid,
+                    "vendor_name": vname,
+                    "effective_date": eff,
+                    "expiry_date": exp,
+                    "monthly_cap": float(cap_val),
+                    "obligation_type": str(meta.get("obligation_type") or "hard_cap"),
+                    "contract_modifiers": meta.get("contract_modifiers") or {},
+                    "cap_tiers": meta.get("cap_tiers") or [],
+                }
+                v_line_items = line_items_by_vendor.get(vid, [])
+                if v_line_items:
+                    inv_rows = conn.execute(
+                        text("""
+                            SELECT invoice_id, vendor_id, invoice_date, amount_due
+                            FROM invoices
+                            WHERE vendor_id = :vid
+                              AND invoice_date BETWEEN :eff AND :exp
+                            ORDER BY invoice_date, invoice_id
+                        """),
+                        {"vid": vid, "eff": eff_param, "exp": exp_param},
+                    ).mappings().all()
+                    recon = reconcile_contract_ledger(
+                        contract_spec,
+                        [dict(r) for r in inv_rows],
+                        v_line_items,
+                    )
+                    naive_breach_months_total += recon["naive_breach_months"]
+                    reconciled_breach_months_total += recon["reconciled_breach_months"]
+                    false_positives_eliminated_total += recon["false_positives_eliminated"]
+                    for rec in recon["monthly_records"]:
+                        monthly_records.append({
+                            "vendor_id": vid,
+                            "vendor_name": vname,
+                            "currency": v_currency,
+                            "month": rec["month"],
+                            "monthly_cap": rec["authorized_allowance"],
+                            "base_tier_cap": rec["base_tier_cap"],
+                            "monthly_invoiced": rec["gross_invoiced"],
+                            "excess": rec["reconciled_excess"],
+                            "naive_flat_breach": rec["naive_flat_breach"],
+                            "false_positive_prevented": rec["false_positive_prevented"],
+                            "resolution_notes": rec["notes"],
+                            "invoice_count": rec["invoice_count"],
+                            "is_breach": rec["is_breach"],
+                        })
+                    continue
+
                 agg_rows = conn.execute(
                     text(f"""
                         SELECT {month_expr} AS invoice_month,
@@ -324,25 +406,30 @@ async def cost_overview(
                     """),
                     {"vid": vid, "eff": eff_param, "exp": exp_param},
                 ).mappings().all()
-                contract_spec = {
-                    "monthly_cap": float(cap_val),
-                    "cap_tiers": meta.get("cap_tiers") or [],
-                }
                 for arow in agg_rows:
                     month_str = str(arow["invoice_month"])
                     month_mid = date.fromisoformat(f"{month_str}-15")
                     eff_cap = _resolve_tier_cap(contract_spec, month_mid)
                     monthly_invoiced = round(float(arow["monthly_invoiced"] or 0.0), 2)
                     excess = round(max(monthly_invoiced - eff_cap, 0.0), 2)
+                    is_breach = excess > 0
+                    if is_breach:
+                        naive_breach_months_total += 1
+                        reconciled_breach_months_total += 1
                     monthly_records.append({
                         "vendor_id": vid,
                         "vendor_name": vname,
+                        "currency": v_currency,
                         "month": month_str,
                         "monthly_cap": eff_cap,
+                        "base_tier_cap": eff_cap,
                         "monthly_invoiced": monthly_invoiced,
                         "excess": excess,
+                        "naive_flat_breach": is_breach,
+                        "false_positive_prevented": False,
+                        "resolution_notes": [],
                         "invoice_count": int(arow["invoice_count"] or 0),
-                        "is_breach": excess > 0,
+                        "is_breach": is_breach,
                     })
 
             dup_rows = conn.execute(text("""
@@ -397,6 +484,11 @@ async def cost_overview(
         ],
         "monthly_vendor_records": monthly_records,
         "average_invoice_by_vendor": avg_by_vendor,
+        "reconciliation_summary": {
+            "naive_breach_months": naive_breach_months_total,
+            "reconciled_breach_months": reconciled_breach_months_total,
+            "false_positives_eliminated": false_positives_eliminated_total,
+        },
         "duplicate_payments": [
             {
                 "vendor_name": r["vendor_name"],
