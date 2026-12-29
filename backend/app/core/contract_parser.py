@@ -117,20 +117,62 @@ def extract_cap_amount(match: re.Match) -> int | None:
     return int(round(value))
 
 
-def extract_cap_currency(match: re.Match, metadata: dict | None = None) -> str:
-    """Resolve currency ISO code from a matched cap snippet or chunk metadata."""
-    snippet = match.group(0)
+def extract_currency_from_text(snippet: str) -> str | None:
+    """Resolve ISO currency code from a clause snippet without matching word substrings."""
     curr_match = re.search(
-        r"\b(INR|USD|GBP|EUR|AUD|CAD|CHF)\b|(£|\$|€|₹|Rs\.?)",
+        r"\b(INR|USD|GBP|EUR|AUD|CAD|CHF|Rs\.?)\b|(£|\$|€|₹)",
         snippet,
         re.IGNORECASE,
     )
     if curr_match:
         token = (curr_match.group(1) or curr_match.group(2)).lower()
         return CURRENCY_MAP.get(token, token.upper())
+    return None
+
+
+def extract_cap_currency(match: re.Match, metadata: dict | None = None) -> str:
+    """Resolve currency ISO code from a matched cap snippet or chunk metadata."""
+    detected = extract_currency_from_text(match.group(0))
+    if detected:
+        return detected
     if metadata and isinstance(metadata.get("currency"), str) and metadata["currency"]:
         return metadata["currency"].upper()
     return "INR"
+
+
+_PARENTHETICAL_REQUIRE_CTX = re.compile(
+    r"\b(?:retainer|fee|fees|compensation|installment|installments|cap|limit|"
+    r"ceiling|quarter|payable|paid|rate|salary|consulting)\b",
+    re.IGNORECASE,
+)
+_PARENTHETICAL_EXCLUDE_CTX = re.compile(
+    r"\b(?:previously|prior\s+agreement|prior\s+contract|superseded|"
+    r"replaced\s+by|formerly|waived|statutory|for\s+example|illustrative|not\s+applicable)\b",
+    re.IGNORECASE,
+)
+
+
+def is_valid_cap_match(text: str, match: re.Match) -> bool:
+    """Filter out parenthetical matches lacking compensation context or marked superseded."""
+    snippet = match.group(0).strip()
+    if not snippet.startswith("("):
+        return True
+    sent_start = max(text.rfind(".", 0, match.start()) + 1, text.rfind("\n", 0, match.start()) + 1, 0)
+    sent_end_dot = text.find(".", match.end())
+    sent_end_nl = text.find("\n", match.end())
+    candidates = [pos for pos in (sent_end_dot, sent_end_nl) if pos != -1]
+    sent_end = min(candidates) if candidates else min(len(text), match.end() + 180)
+    sentence = text[sent_start:sent_end]
+    if _PARENTHETICAL_EXCLUDE_CTX.search(sentence):
+        return False
+    return bool(_PARENTHETICAL_REQUIRE_CTX.search(sentence))
+
+
+def iter_cap_matches(text: str):
+    """Yield validated MONTHLY_CAP_PATTERN matches across contract text."""
+    for match in MONTHLY_CAP_PATTERN.finditer(text):
+        if is_valid_cap_match(text, match):
+            yield match
 
 
 def _parse_date_token(raw: str) -> str | None:
@@ -459,11 +501,11 @@ def has_unresolved_cap_conflict(contract_cap_terms: list[dict[str, Any]], query:
 
     queried_month = _extract_queried_month(query)
     for terms in by_vendor.values():
-        distinct_caps = {
-            int(t.get("monthly_cap_amount") or t.get("monthly_cap_inr"))
-            for t in terms
-            if isinstance(t.get("monthly_cap_amount") or t.get("monthly_cap_inr"), (int, float))
-        }
+        distinct_caps: set[int] = set()
+        for t in terms:
+            raw_amt = t.get("monthly_cap_amount") or t.get("monthly_cap_inr")
+            if isinstance(raw_amt, (int, float)):
+                distinct_caps.add(int(raw_amt))
         if len(distinct_caps) <= 1:
             continue
 
@@ -473,9 +515,23 @@ def has_unresolved_cap_conflict(contract_cap_terms: list[dict[str, Any]], query:
             p_start = t.get("period_start")
             p_end = t.get("period_end")
             amt = t.get("monthly_cap_amount") or t.get("monthly_cap_inr")
-            if not (isinstance(p_start, str) and isinstance(p_end, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p_start) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p_end)):
+            if not (
+                isinstance(p_start, str)
+                and isinstance(p_end, str)
+                and isinstance(amt, (int, float))
+                and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p_start)
+                and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p_end)
+            ):
                 return True
-            parsed_tiers.append((p_start, p_end, int(amt), t.get("effective_date"), t.get("expiry_date")))
+            eff_v = t.get("effective_date")
+            exp_v = t.get("expiry_date")
+            parsed_tiers.append((
+                p_start,
+                p_end,
+                int(amt),
+                eff_v if isinstance(eff_v, str) else None,
+                exp_v if isinstance(exp_v, str) else None,
+            ))
 
         parsed_tiers.sort(key=lambda item: (item[0], item[1]))
         for idx in range(len(parsed_tiers) - 1):
@@ -500,7 +556,7 @@ def summarize_contract_preview(text: str) -> dict[str, Any]:
     late_fee_pct = extract_late_fee_pct(text)
     caps: list[dict[str, Any]] = []
     seen: set[tuple[int, str, str | None, str | None]] = set()
-    for match in MONTHLY_CAP_PATTERN.finditer(text):
+    for match in iter_cap_matches(text):
         amt = extract_cap_amount(match)
         if amt is None:
             continue

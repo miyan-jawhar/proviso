@@ -211,7 +211,9 @@ def create_supervisor_node(llm):
             }
 
         # Build the routing prompt
-        routing_messages = [
+        from typing import Any
+
+        routing_messages: list[Any] = [
             SystemMessage(content=SUPERVISOR_SYSTEM_PROMPT),
         ]
 

@@ -83,26 +83,42 @@ def create_risk_synthesizer_node(llm=None):
             curr_prefix = f"{currency} " if currency else ""
             ob_type = cap_breach.get("obligation_type", "hard_cap")
             modifiers = cap_breach.get("contract_modifiers") or {}
-            dim_name = (
-                "Retainer / Fee Variance (Modifiers Present)"
-                if ob_type in {"fixed_retainer", "fixed_installment"} and modifiers
-                else "Cap Compliance"
-            )
-            mod_note = (
-                f" [Obligation: {ob_type}; modifiers={list(modifiers.keys())}]"
-                if modifiers
-                else ""
-            )
+            fp_eliminated = int(cap_breach.get("false_positives_eliminated") or 0)
+            agg_breach = bool(cap_breach.get("aggregate_breach"))
+            is_reconciled = bool(cap_breach.get("reconciled"))
+
+            if is_reconciled and not breach_months and fp_eliminated > 0:
+                dim_name = "Line-Item Contract Reconciliation"
+                finding_text = (
+                    f"0 breach month(s) after line-item reconciliation; {fp_eliminated} month(s) "
+                    f"exceeded flat base fee but reconciled cleanly within contractual allowances."
+                )
+                evidence_type = "deterministic_line_item_sql"
+            else:
+                dim_name = (
+                    "Retainer / Fee Variance (Modifiers Present)"
+                    if ob_type in {"fixed_retainer", "fixed_installment"} and modifiers and not is_reconciled
+                    else ("Line-Item & Aggregate Reconciliation" if is_reconciled else "Cap Compliance")
+                )
+                mod_note = (
+                    f" [Obligation: {ob_type}; modifiers={list(modifiers.keys())}]"
+                    if modifiers
+                    else ""
+                )
+                agg_note = " Lifetime aggregate ceiling exceeded." if agg_breach else ""
+                finding_text = (
+                    f"{len(breach_months)} month(s) exceed the contractual baseline; "
+                    f"largest excess is {curr_prefix}{max_excess:,.0f} ({breach_ratio:.1%} over limit).{agg_note}{mod_note}"
+                ) if breach_months else f"No cap breaches detected in contract-valid period.{mod_note}"
+                evidence_type = "deterministic_line_item_sql" if is_reconciled else "deterministic_sql"
+
             dimensions.append({
                 "dimension": dim_name,
                 "severity": cap_severity,
                 "obligation_type": ob_type,
                 "contract_modifiers": modifiers,
-                "finding": (
-                    f"{len(breach_months)} month(s) exceed the contractual baseline; "
-                    f"largest excess is {curr_prefix}{max_excess:,.0f} ({breach_ratio:.1%} over limit).{mod_note}"
-                ) if breach_months else f"No cap breaches detected in contract-valid period.{mod_note}",
-                "evidence_type": "deterministic_sql",
+                "finding": finding_text,
+                "evidence_type": evidence_type,
                 "citations": [s.get("filename") for s in cited_sources if s.get("filename")],
             })
 
@@ -285,8 +301,13 @@ def _build_recommended_actions(
         severity = dim.get("severity", "")
         dimension = dim.get("dimension", "")
         if severity in ("CRITICAL", "HIGH"):
-            if "Cap" in dimension or "Retainer" in dimension:
-                if "Modifiers Present" in dimension:
+            if "Cap" in dimension or "Retainer" in dimension or "Reconciliation" in dimension:
+                if cap_breach.get("aggregate_breach"):
+                    actions.append(
+                        "HALT PAYMENTS: Cumulative contract spend exceeded lifetime aggregate ceiling; "
+                        "escalate immediately to Finance and Legal."
+                    )
+                elif "Modifiers Present" in dimension:
                     actions.append(
                         "REVIEW MODIFIERS: Confirm whether overage aligns with documented contract terms "
                         "(overtime hours, milestone bonuses, deposits, or reimbursable expenses) before recovery."

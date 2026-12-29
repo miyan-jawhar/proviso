@@ -9,6 +9,8 @@ import re
 
 from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage, SystemMessage
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.pool import NullPool
 
 from app.agents.llm_utils import response_text
 from app.agents.review import build_review_escalation
@@ -24,12 +26,16 @@ from app.core.contract_parser import (
     extract_gdpr_flag,
     extract_late_fee_pct,
     has_unresolved_cap_conflict,
+    iter_cap_matches,
 )
 from app.core.entity_matching import (
     is_monthly_cap_question as _is_monthly_cap_question,
 )
 from app.core.entity_matching import (
     match_vendor_from_inventory as _match_vendor_from_inventory,
+)
+from app.core.entity_matching import (
+    match_vendor_with_provenance as _match_vendor_with_provenance,
 )
 from app.core.entity_matching import (
     unmatched_reference_from_inventory as _unmatched_reference_from_inventory,
@@ -40,6 +46,7 @@ from app.core.entity_matching import (
 from app.core.entity_matching import (
     vendor_name_profile as _vendor_name_profile,
 )
+from app.core.grounded_extractor import extract_span_grounded_clause
 
 # Re-export aliases preserved for callers and unit tests
 _extract_cap_amount = extract_cap_amount
@@ -71,7 +78,12 @@ state the cited contract page. Do not convert the cap into an invoice average.
 """
 
 
-def create_legal_node(llm, vectorstore, min_relevance_score: float = 0.40):
+def create_legal_node(
+    llm,
+    vectorstore,
+    min_relevance_score: float = 0.40,
+    db_url: str | None = None,
+):
     """Create the Legal Agent node with calibrated ChromaDB retrieval."""
 
     def legal_node(state: AgentState) -> dict:
@@ -89,13 +101,20 @@ def create_legal_node(llm, vectorstore, min_relevance_score: float = 0.40):
                 recommended_action="Provide the vendor, contract, and compliance question to review.",
             )
 
-        # Always inspect indexed vendor inventory first so explicit entities bind
-        # even when queries use lowercase or reference an indexed amendment.
-        vendor_names, vendor_id_map = _load_vendor_inventory(vectorstore)
-        matched_vendor = (
-            _match_vendor_from_inventory(vendor_names, query, vendor_id_map=vendor_id_map)
+        # Inspect indexed vendor inventory + governed SQL aliases first so explicit
+        # entities bind cleanly across workers, lowercase queries, and amendments.
+        vendor_names, vendor_id_map, approved_aliases = _load_vendor_inventory(
+            vectorstore, db_url=db_url
+        )
+        matched_vendor, alias_provenance = (
+            _match_vendor_with_provenance(
+                vendor_names,
+                query,
+                vendor_id_map=vendor_id_map,
+                approved_aliases=approved_aliases,
+            )
             if vendor_names is not None
-            else None
+            else (None, None)
         )
         unmatched_vendor = (
             _unmatched_reference_from_inventory(vendor_names, query, matched_vendor)
@@ -211,6 +230,34 @@ def create_legal_node(llm, vectorstore, min_relevance_score: float = 0.40):
             )
 
         contract_cap_terms = _extract_contract_cap_terms(scored_results)
+        if _is_monthly_cap_question(query) and not contract_cap_terms and llm is not None:
+            grounded_res = extract_span_grounded_clause(
+                llm,
+                matched_vendor or "Unknown",
+                context_texts,
+                [doc.page_content for doc, _ in scored_results],
+            )
+            if grounded_res["status"] == "ungrounded":
+                return _abstain_response(
+                    state,
+                    reason=grounded_res["reason"],
+                    reason_code="ungrounded_extraction",
+                    recommended_action=(
+                        "Inspect the cited clause text directly; automated extraction failed "
+                        "verbatim quote and numeric grounding."
+                    ),
+                )
+            if grounded_res["status"] == "verified":
+                first_meta = scored_results[0][0].metadata if scored_results else {}
+                contract_cap_terms = [
+                    {
+                        **term,
+                        "source_file": first_meta.get("filename", "Unknown"),
+                        "page_number": first_meta.get("page_number", "?"),
+                    }
+                    for term in grounded_res["terms"]
+                ]
+
         full_vendor_text = _vendor_contract_text(vectorstore, matched_vendor) if matched_vendor else ""
         if matched_vendor and contract_cap_terms:
             modifiers = extract_contract_modifiers(full_vendor_text) if full_vendor_text else {}
@@ -230,7 +277,7 @@ def create_legal_node(llm, vectorstore, min_relevance_score: float = 0.40):
                 if full_vendor_text and term.get("obligation_type") == "stepped_schedule" and (
                     not term.get("period_start") or not term.get("period_end")
                 ):
-                    for m in MONTHLY_CAP_PATTERN.finditer(full_vendor_text):
+                    for m in iter_cap_matches(full_vendor_text):
                         if extract_cap_amount(m) == term.get("monthly_cap_amount"):
                             ps, pe = extract_cap_period_bounds(
                                 full_vendor_text, m.start(), m.end(),
@@ -285,11 +332,21 @@ def create_legal_node(llm, vectorstore, min_relevance_score: float = 0.40):
             except Exception as e:
                 analysis = f"LLM analysis failed: {str(e)}"
 
+        if alias_provenance:
+            prov_note = (
+                f"- Alias Provenance: Resolved '{alias_provenance.get('matched_query_span')}' "
+                f"-> '{matched_vendor}' (approved by {alias_provenance.get('approved_by')}: "
+                f"{alias_provenance.get('evidence_note')})."
+            )
+            analysis = f"{prov_note}\n{analysis}"
+
         # Update shared context with legal findings
         updated_context = dict(context)
         updated_context["legal_findings"] = analysis
         updated_context["legal_sources"] = sources
         updated_context["retrieval_confidence"] = round(top_score, 4)
+        if alias_provenance:
+            updated_context["alias_provenance"] = alias_provenance
         if contract_cap_terms:
             updated_context["contract_cap_terms"] = contract_cap_terms
 
@@ -378,23 +435,94 @@ def _vendor_has_indexed_amendment(vectorstore, matched_vendor: str | None) -> bo
     return False
 
 
-_VENDOR_INVENTORY_CACHE: dict[int, tuple[int, set[str], dict[str, str]]] = {}
+_VENDOR_INVENTORY_CACHE: dict[
+    tuple[int, str],
+    tuple[int, int, set[str], dict[str, str], dict[tuple[frozenset[str], frozenset[str]], tuple[str, dict]]],
+] = {}
 
 
 def invalidate_vendor_inventory_cache() -> None:
-    """Clear cached Chroma vendor inventories after contract ingestion."""
+    """Clear cached Chroma vendor inventories after contract ingestion or alias approval."""
     _VENDOR_INVENTORY_CACHE.clear()
 
 
-def _load_vendor_inventory(vectorstore) -> tuple[set[str] | None, dict[str, str]]:
-    """Load unique vendor names and vendor_id mappings, caching live Chroma collections."""
+def _load_sql_inventory_state(
+    db_url: str | None,
+) -> tuple[int, dict[tuple[frozenset[str], frozenset[str]], tuple[str, dict]]]:
+    """Read cross-worker inventory_version and governed vendor aliases from SQL."""
+    if not db_url:
+        return 0, {}
+    options: dict = {"pool_pre_ping": True}
+    if db_url.startswith("sqlite"):
+        options["poolclass"] = NullPool
+    engine = create_engine(db_url, **options)
+    if engine.dialect.name == "sqlite":
+        @event.listens_for(engine, "connect")
+        def _set_query_only(dbapi_connection, _connection_record):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA query_only = ON")
+            cursor.close()
+
+    inv_version = 0
+    aliases: dict[tuple[frozenset[str], frozenset[str]], tuple[str, dict]] = {}
+    try:
+        with engine.connect() as conn:
+            try:
+                v_row = conn.execute(
+                    text("SELECT state_value FROM system_state WHERE state_key = 'inventory_version'")
+                ).first()
+                if v_row and str(v_row[0]).isdigit():
+                    inv_version = int(v_row[0])
+            except Exception:
+                inv_version = 0
+            try:
+                a_rows = conn.execute(
+                    text("""
+                        SELECT alias_display, canonical_vendor_id, canonical_vendor_name,
+                               evidence_note, approved_by, created_at
+                        FROM vendor_aliases
+                    """)
+                ).mappings().all()
+                for row in a_rows:
+                    profile = _vendor_name_profile(str(row["alias_display"]))
+                    if profile[0]:
+                        aliases[profile] = (
+                            str(row["canonical_vendor_name"]),
+                            {
+                                "alias_display": row["alias_display"],
+                                "canonical_vendor_id": int(row["canonical_vendor_id"]),
+                                "canonical_vendor_name": row["canonical_vendor_name"],
+                                "evidence_note": row["evidence_note"],
+                                "approved_by": row["approved_by"],
+                                "created_at": row["created_at"],
+                            },
+                        )
+            except Exception:
+                pass
+    except Exception:
+        return 0, {}
+    finally:
+        engine.dispose()
+    return inv_version, aliases
+
+
+def _load_vendor_inventory(
+    vectorstore, *, db_url: str | None = None
+) -> tuple[
+    set[str] | None,
+    dict[str, str],
+    dict[tuple[frozenset[str], frozenset[str]], tuple[str, dict]],
+]:
+    """Load unique vendor names, IDs, and governed aliases, synced via SQL inventory_version."""
+    inv_version, approved_aliases = _load_sql_inventory_state(db_url)
+    cache_key = (id(vectorstore), db_url or "")
     collection = getattr(vectorstore, "_collection", None)
     if collection is not None and hasattr(collection, "count"):
         try:
             count = int(collection.count())
-            cached = _VENDOR_INVENTORY_CACHE.get(id(vectorstore))
-            if cached is not None and cached[0] == count:
-                return set(cached[1]), dict(cached[2])
+            cached = _VENDOR_INVENTORY_CACHE.get(cache_key)
+            if cached is not None and cached[0] == count and cached[1] == inv_version:
+                return set(cached[2]), dict(cached[3]), dict(cached[4])
         except Exception:
             count = -1
     else:
@@ -404,7 +532,7 @@ def _load_vendor_inventory(vectorstore) -> tuple[set[str] | None, dict[str, str]
         stored = vectorstore.get(include=["metadatas"])
         metadatas = stored.get("metadatas", [])
     except Exception:
-        return None, {}
+        return None, {}, approved_aliases
 
     names: set[str] = set()
     id_map: dict[str, str] = {}
@@ -419,22 +547,33 @@ def _load_vendor_inventory(vectorstore) -> tuple[set[str] | None, dict[str, str]
                 id_map.setdefault(str(vendor_id).strip(), vendor_name)
 
     if count >= 0:
-        _VENDOR_INVENTORY_CACHE[id(vectorstore)] = (count, set(names), dict(id_map))
-    return names, id_map
+        _VENDOR_INVENTORY_CACHE[cache_key] = (
+            count,
+            inv_version,
+            set(names),
+            dict(id_map),
+            dict(approved_aliases),
+        )
+    return names, id_map, approved_aliases
 
 
 def _load_vendor_names(vectorstore) -> set[str] | None:
     """Load unique vendor names from Chroma metadata."""
-    names, _ = _load_vendor_inventory(vectorstore)
+    names, _, _ = _load_vendor_inventory(vectorstore)
     return names
 
 
 def _matched_vendor_name(vectorstore, query: str) -> str | None:
     """Return an exact normalized legal vendor name from an explicit name span."""
-    vendor_names, vendor_id_map = _load_vendor_inventory(vectorstore)
+    vendor_names, vendor_id_map, approved_aliases = _load_vendor_inventory(vectorstore)
     if vendor_names is None:
         return None
-    return _match_vendor_from_inventory(vendor_names, query, vendor_id_map=vendor_id_map)
+    return _match_vendor_from_inventory(
+        vendor_names,
+        query,
+        vendor_id_map=vendor_id_map,
+        approved_aliases=approved_aliases,
+    )
 
 
 def _build_retrieval_plan(
@@ -478,7 +617,7 @@ def _add_vendor_cap_evidence(
     documents = stored.get("documents", [])
     metadatas = stored.get("metadatas", [])
     for page_content, metadata in zip(documents, metadatas):
-        if page_content and page_content not in existing and MONTHLY_CAP_PATTERN.search(page_content):
+        if page_content and page_content not in existing and any(iter_cap_matches(page_content)):
             augmented.append((Document(page_content=page_content, metadata=metadata), 1.0))
             existing.add(page_content)
     return augmented
@@ -515,7 +654,8 @@ def _format_contract_cap_analysis(contract_cap_terms: list[dict]) -> str:
         )
         lines.append(
             f"- The cited contract sets {label} of {currency} {amount:,} for {term['vendor_name']} "
-            f"[obligation_type={ob_type}] (source: {term['source_file']}, page {term['page_number']}; {period_note})."
+            f"[obligation_type={ob_type}] (source: {term.get('source_file', 'Unknown')}, "
+            f"page {term.get('page_number', '?')}; {period_note})."
         )
         mods = term.get("contract_modifiers") or {}
         if mods:
@@ -643,7 +783,7 @@ def _extract_contract_cap_terms(scored_results: list[tuple]) -> list[dict]:
     joined_text = "\n".join(d.page_content for d, _ in scored_results)
     modifiers = extract_contract_modifiers(joined_text) if joined_text else {}
     for document, _score in scored_results:
-        for match in MONTHLY_CAP_PATTERN.finditer(document.page_content):
+        for match in iter_cap_matches(document.page_content):
             metadata = document.metadata
             vendor_name = metadata.get("vendor_name", "Unknown")
             amount = _extract_cap_amount(match)

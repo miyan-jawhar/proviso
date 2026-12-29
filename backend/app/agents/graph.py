@@ -147,6 +147,7 @@ def build_graph(settings=None):
         llm,
         vectorstore,
         min_relevance_score=settings.retrieval_min_relevance_score,
+        db_url=settings.database_readonly_url,
     )
     finance = create_finance_node(llm, settings.database_readonly_url)
     risk_synthesizer = create_risk_synthesizer_node(llm)

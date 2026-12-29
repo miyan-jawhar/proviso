@@ -141,21 +141,22 @@ def vendor_name_candidates(query: str) -> list[str]:
     return candidates
 
 
-def match_vendor_from_inventory(
+def match_vendor_with_provenance(
     vendor_names: set[str],
     query: str,
     *,
     vendor_id_map: dict[str, str] | None = None,
-) -> str | None:
-    """Return an exact normalized legal vendor name from an explicit span or ID."""
+    approved_aliases: dict[tuple[frozenset[str], frozenset[str]], tuple[str, dict]] | None = None,
+) -> tuple[str | None, dict | None]:
+    """Return canonical vendor name plus alias provenance when resolved via registry."""
     if not vendor_names:
-        return None
+        return None, None
     if vendor_id_map:
         id_match = re.search(r"\bvendor\s+(?:with\s+)?id\s*#?\s*(\d+)\b", query, re.IGNORECASE)
         if id_match:
             resolved = vendor_id_map.get(id_match.group(1))
             if resolved in vendor_names:
-                return resolved
+                return resolved, None
 
     vendor_profiles = {
         vendor_name: vendor_name_profile(vendor_name)
@@ -172,7 +173,21 @@ def match_vendor_from_inventory(
                 matches.add(vendor_name)
 
     if len(matches) == 1:
-        return next(iter(matches))
+        return next(iter(matches)), None
+
+    # Check approved vendor aliases only when exact legal names did not resolve
+    if approved_aliases:
+        alias_hits: list[tuple[str, str, dict]] = []
+        for candidate in candidates:
+            candidate_profile = vendor_name_profile(candidate)
+            if candidate_profile in approved_aliases:
+                canon_name, prov = approved_aliases[candidate_profile]
+                if canon_name in vendor_names:
+                    alias_hits.append((candidate, canon_name, prov))
+        unique_canon = {item[1] for item in alias_hits}
+        if len(unique_canon) == 1:
+            matched_cand, canon_name, prov = alias_hits[0]
+            return canon_name, {**prov, "matched_query_span": matched_cand}
 
     # Only fall back to lowercase full-span scanning when candidate extraction found
     # no explicit entity span (so failed variants like "Davis and Sons India" or
@@ -201,9 +216,26 @@ def match_vendor_from_inventory(
                 continue
             profile_hits.add(vendor_name)
         if len(profile_hits) == 1:
-            return next(iter(profile_hits))
+            return next(iter(profile_hits)), None
 
-    return None
+    return None, None
+
+
+def match_vendor_from_inventory(
+    vendor_names: set[str],
+    query: str,
+    *,
+    vendor_id_map: dict[str, str] | None = None,
+    approved_aliases: dict[tuple[frozenset[str], frozenset[str]], tuple[str, dict]] | None = None,
+) -> str | None:
+    """Return an exact normalized legal vendor name (or approved alias) from an explicit span or ID."""
+    matched, _ = match_vendor_with_provenance(
+        vendor_names,
+        query,
+        vendor_id_map=vendor_id_map,
+        approved_aliases=approved_aliases,
+    )
+    return matched
 
 
 def unmatched_reference_from_inventory(

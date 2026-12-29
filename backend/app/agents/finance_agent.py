@@ -21,6 +21,7 @@ from app.agents.state import AgentState
 from app.core.contract_parser import has_unresolved_cap_conflict, is_mid_month_boundary
 from app.core.entity_matching import is_monthly_cap_question as _is_monthly_cap_question
 from app.core.entity_matching import vendor_name_profile as _vendor_name_profile
+from app.core.obligation_engine import reconcile_contract_ledger
 from app.core.security import SQLValidationError, validate_sql_query
 
 # Blocked SQL keywords (case-insensitive)
@@ -85,7 +86,9 @@ def create_finance_node(llm, db_url: str):
     # PostgreSQL uses the dedicated readonly_agent role. SQLite is used for
     # local development, so every connection is additionally put in query-only
     # mode before SQLDatabase can execute agent-generated statements.
-    engine_options = {"pool_pre_ping": True}
+    from typing import Any
+
+    engine_options: dict[str, Any] = {"pool_pre_ping": True}
     # A local SQLite file is embedded in-process; do not leave pooled DB-API
     # connections around between agent calls. PostgreSQL retains normal pooling.
     if db_url.startswith("sqlite"):
@@ -351,6 +354,124 @@ def _has_mid_month_invoice_split(engine, cap_term: dict) -> str | None:
     return None
 
 
+def _run_line_item_reconciliation(engine, dialect: str, cap_term: dict) -> tuple[str, dict, str] | None:
+    """Execute read-only invoice_line_items reconciliation when structured line items exist."""
+    if engine is None:
+        return None
+    vendor_name = cap_term["vendor_name"]
+    eff = cap_term["effective_date"]
+    exp = cap_term["expiry_date"]
+    vendor_sql = vendor_name.replace("'", "''")
+    line_sql = (
+        "SELECT li.invoice_id, li.vendor_id, li.invoice_date, li.category, "
+        "li.quantity, li.unit_rate, li.amount, li.recipient_name "
+        "FROM invoice_line_items AS li "
+        "JOIN vendors AS v ON v.vendor_id = li.vendor_id "
+        f"WHERE v.vendor_name = '{vendor_sql}' "
+        f"AND li.invoice_date BETWEEN '{eff}' AND '{exp}' "
+        "ORDER BY li.invoice_date, li.line_id"
+    )
+    try:
+        validate_sql_query(line_sql, dialect=dialect)
+        with engine.connect() as conn:
+            line_rows = [dict(r) for r in conn.execute(text(line_sql)).mappings().all()]
+            if not line_rows:
+                return None
+            inv_rows = [
+                dict(r)
+                for r in conn.execute(
+                    text("""
+                        SELECT i.invoice_id, i.vendor_id, i.invoice_date, i.amount_due
+                        FROM invoices AS i
+                        JOIN vendors AS v ON v.vendor_id = i.vendor_id
+                        WHERE v.vendor_name = :vname
+                          AND i.invoice_date BETWEEN :eff AND :exp
+                        ORDER BY i.invoice_date, i.invoice_id
+                    """),
+                    {"vname": vendor_name, "eff": eff, "exp": exp},
+                ).mappings().all()
+            ]
+    except Exception:
+        return None
+
+    contract_spec = {
+        "vendor_name": vendor_name,
+        "effective_date": eff,
+        "expiry_date": exp,
+        "monthly_cap": cap_term["monthly_cap_inr"],
+        "obligation_type": cap_term.get("obligation_type", "hard_cap"),
+        "contract_modifiers": cap_term.get("contract_modifiers") or {},
+        "cap_tiers": [
+            {"monthly_cap": amt, "period_start": ps, "period_end": pe}
+            for _v, amt, ps, pe in (cap_term.get("tiers") or [])
+        ],
+    }
+    recon = reconcile_contract_ledger(contract_spec, inv_rows, line_rows)
+    records = recon["monthly_records"]
+    breach_rows = [r for r in records if r["is_breach"]]
+    currency = cap_term.get("currency", "INR")
+    ob_type = cap_term.get("obligation_type", "hard_cap")
+    fp_eliminated = recon["false_positives_eliminated"]
+
+    breach_months = [r["month"] for r in breach_rows]
+    excesses = [float(r["reconciled_excess"]) for r in breach_rows]
+    allowances = [float(r["authorized_allowance"]) for r in breach_rows]
+    max_excess = round(max(excesses), 2) if excesses else 0.0
+    total_excess = round(sum(excesses), 2) if excesses else 0.0
+    max_ratio = round(
+        max((r["reconciled_excess"] / r["authorized_allowance"]) for r in breach_rows if r["authorized_allowance"] > 0),
+        4,
+    ) if breach_rows else 0.0
+    worst_allow = allowances[excesses.index(max(excesses))] if excesses else cap_term["monthly_cap_inr"]
+
+    cap_breach_result = {
+        "vendor_name": vendor_name,
+        "monthly_cap": worst_allow,
+        "currency": currency,
+        "obligation_type": ob_type,
+        "contract_modifiers": cap_term.get("contract_modifiers") or {},
+        "breach_months": breach_months,
+        "max_excess_amount": max_excess,
+        "total_excess_amount": total_excess,
+        "max_breach_ratio": max_ratio,
+        "reconciled": True,
+        "naive_breach_months": recon["naive_breach_months"],
+        "false_positives_eliminated": fp_eliminated,
+        "aggregate_breach": recon["aggregate_breach"],
+    }
+
+    if breach_rows:
+        conclusion = (
+            f"BREACH (line-item reconciled): {len(breach_rows)} calendar month(s) exceeded "
+            f"authorized contract allowances ({fp_eliminated} naive flat-rate alert(s) cleared cleanly)."
+        )
+        risk_level = "HIGH"
+    elif fp_eliminated > 0:
+        conclusion = (
+            f"AUTHORIZED VARIANCE: 0 true breach month(s); {fp_eliminated} month(s) exceeded flat base "
+            f"rate but reconciled cleanly to 0 excess via documented line-item contract allowances."
+        )
+        risk_level = "LOW"
+    else:
+        conclusion = "NO BREACH FOUND: all line items reconciled within contractual monthly allowances."
+        risk_level = "LOW"
+
+    detail_summary = [
+        (r["month"], r["gross_invoiced"], r["authorized_allowance"], r["reconciled_excess"], r["notes"])
+        for r in records
+    ]
+    analysis = (
+        "FINDINGS:\n"
+        f"- Vendor: {vendor_name}\n"
+        f"- Cited monthly limit / rate ({ob_type}): {currency} {cap_term['monthly_cap_inr']:,}\n"
+        f"- Contract term evaluated: {eff} to {exp}\n"
+        f"- {conclusion}\n"
+        f"- Line-item reconciliation detail: {detail_summary}\n"
+        f"RISK_LEVEL: {risk_level}"
+    )
+    return analysis, cap_breach_result, line_sql
+
+
 def _monthly_cap_response(
     *,
     state: AgentState,
@@ -378,7 +499,16 @@ def _monthly_cap_response(
                 ),
             )
         validate_sql_query(sql_query, dialect=dialect)
-        results = db.run(sql_query)
+        recon_outcome = _run_line_item_reconciliation(engine, dialect, cap_term)
+        if recon_outcome is not None:
+            analysis, cap_breach_result, line_sql = recon_outcome
+            executed_queries = [sql_query, line_sql]
+            sql_res_preview = str(cap_breach_result)[:2000]
+        else:
+            results = db.run(sql_query)
+            analysis, cap_breach_result = _format_monthly_cap_analysis(results, cap_term)
+            executed_queries = [sql_query]
+            sql_res_preview = str(results)[:2000]
     except (SQLValidationError, ValueError, Exception) as exc:
         return _review_response(
             state,
@@ -394,17 +524,16 @@ def _monthly_cap_response(
             ),
         )
 
-    analysis, cap_breach_result = _format_monthly_cap_analysis(results, cap_term)
     updated_context = dict(context)
     updated_context["finance_findings"] = analysis
-    updated_context["sql_results"] = str(results)[:2000]
+    updated_context["sql_results"] = sql_res_preview
     updated_context["cap_breach_result"] = cap_breach_result
 
     return {
         "messages": [{"role": "finance_agent", "content": analysis}],
         "context_data": updated_context,
         "cited_sources": [],
-        "sql_queries": [sql_query],
+        "sql_queries": executed_queries,
         "error_log": [],
         "review_escalations": [],
         "next_node": "supervisor",
@@ -621,11 +750,11 @@ def _build_monthly_cap_sql(contract_cap_terms: list[dict], dialect: str) -> tupl
     obligation_type = first.get("obligation_type", "hard_cap")
     contract_modifiers = first.get("contract_modifiers") or {}
 
-    unique_amounts = {
-        int(t.get("monthly_cap_amount") or t.get("monthly_cap_inr"))
-        for t in contract_cap_terms
-        if isinstance(t.get("monthly_cap_amount") or t.get("monthly_cap_inr"), (int, float))
-    }
+    unique_amounts: set[int] = set()
+    for t in contract_cap_terms:
+        raw_amt = t.get("monthly_cap_amount") or t.get("monthly_cap_inr")
+        if isinstance(raw_amt, (int, float)):
+            unique_amounts.add(int(raw_amt))
     if not unique_amounts:
         raise ValueError("Monthly cap evidence lacks a numeric cap.")
 
@@ -665,7 +794,10 @@ def _build_monthly_cap_sql(contract_cap_terms: list[dict], dialect: str) -> tupl
 
     tiers_dict: dict[tuple[str, str], int] = {}
     for term in contract_cap_terms:
-        amt = int(term.get("monthly_cap_amount") or term.get("monthly_cap_inr"))
+        raw_amt = term.get("monthly_cap_amount") or term.get("monthly_cap_inr")
+        if not isinstance(raw_amt, (int, float)):
+            raise ValueError("Monthly cap tier lacks a numeric amount.")
+        amt = int(raw_amt)
         ps = str(term.get("period_start"))
         pe = str(term.get("period_end"))
         tiers_dict[(ps, pe)] = amt

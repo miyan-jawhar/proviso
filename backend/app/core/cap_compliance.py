@@ -41,7 +41,7 @@ def calculate_monthly_cap_records(
     effective and expiry dates of the contract supplied for that vendor.  Supports
     single-cap agreements as well as disjoint stepped schedules (`cap_tiers`).
     """
-    contract_by_vendor = {
+    contract_by_vendor: dict[int, dict[str, Any]] = {
         int(contract["vendor_id"]): {
             "vendor_name": str(contract["vendor_name"]),
             "monthly_cap": float(contract["monthly_cap"]),
