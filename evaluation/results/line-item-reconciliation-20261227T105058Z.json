@@ -1,0 +1,47 @@
+{
+  "timestamp": "20261227T105058Z",
+  "passed": 4,
+  "total": 4,
+  "total_naive_breach_months": 8,
+  "total_reconciled_breach_months": 3,
+  "false_positives_eliminated": 5,
+  "false_positive_reduction_rate": 0.625,
+  "scenarios": [
+    {
+      "id": "recon_great_lakes_overtime",
+      "name": "Great Lakes Dredge & Dock \u2014 Base + Overtime + Expenses",
+      "passed": true,
+      "naive_breach_months": 2,
+      "reconciled_breach_months": 1,
+      "false_positives_eliminated": 1,
+      "aggregate_breach": false
+    },
+    {
+      "id": "recon_caredx_milestone_aggregate",
+      "name": "CareDx \u2014 Milestone Allowance & Cumulative $70,000 Aggregate Ceiling",
+      "passed": true,
+      "naive_breach_months": 2,
+      "reconciled_breach_months": 1,
+      "false_positives_eliminated": 1,
+      "aggregate_breach": true
+    },
+    {
+      "id": "recon_applife_three_founders",
+      "name": "Applife Digital Solutions \u2014 Stepped Tiers x 3 Founders",
+      "passed": true,
+      "naive_breach_months": 2,
+      "reconciled_breach_months": 0,
+      "false_positives_eliminated": 2,
+      "aggregate_breach": false
+    },
+    {
+      "id": "recon_ibotta_legal_expenses",
+      "name": "Ibotta \u2014 Monthly Retainer + $5,500 Reimbursable Cap",
+      "passed": true,
+      "naive_breach_months": 2,
+      "reconciled_breach_months": 1,
+      "false_positives_eliminated": 1,
+      "aggregate_breach": false
+    }
+  ]
+}

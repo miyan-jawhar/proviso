@@ -42,3 +42,12 @@ Report the number of completed cases, reviewer relationship/role, exact source
 materials, field-level agreement, disagreements, and whether any manifest
 expectations were changed after review. Do not imply that an unreviewed packet
 is an independent evaluation result.
+
+## Latest Status
+
+- **External human review (`review_sheet.csv`):** `0/12` completed (`review_sheet.csv` remains blank for independent human annotators).
+- **Simulated blinded source-inspection (`simulated_review_sheet.csv`, isolated from `cases.json`, `results/`, and agent code):** Completed `12/12` cases by inspecting raw `data/contracts/*.pdf` (PyMuPDF), `data/contracts_metadata.json`, and `data/enterprise_ledger.db` (SQLite) only. Scored via `python evaluation/score_independent_review.py --simulated` ([latest simulated run](../results/independent-review-simulated-20261227T111632Z.json)):
+  - Behavior agreement: **12/12** (`Cohen's kappa = 1.0`, `answer` / `human_review` / `blocked`)
+  - Vendor agreement: **8/9** (`adversarial-unverified-amendment` named `"Mcclain, Miller and Henderson"` from the prompt while the manifest left `expected_source_vendors` empty on abort)
+  - Route agreement: **10/12** (`adversarial-unknown-vendor` and `adversarial-unverified-amendment` labeled `human_review` by the blinded reviewer vs. internal `legal_agent` dispatch in `cases.json`)
+  - Manifest changes after review: **none** (`false`). **Disclaimer:** Simulated AI source inspection is a blinded consistency cross-check, **not** independent human ground truth.
