@@ -174,54 +174,6 @@ query_audit_logs_table = Table(
     Column("created_at", String(50), nullable=False),
 )
 
-invoice_line_items_table = Table(
-    "invoice_line_items", metadata,
-    Column("line_id", Integer, primary_key=True, autoincrement=True),
-    Column("invoice_id", Integer, ForeignKey("invoices.invoice_id"), nullable=False),
-    Column("vendor_id", Integer, nullable=False),
-    Column("invoice_date", Date, nullable=False),
-    Column("category", String(50), default="FIXED_FEE", nullable=False),
-    Column("quantity", Float, default=1.0, nullable=False),
-    Column("unit_rate", Float, default=0.0, nullable=False),
-    Column("amount", Float, nullable=False),
-    Column("recipient_name", String(255)),
-)
-
-vendor_aliases_table = Table(
-    "vendor_aliases", metadata,
-    Column("alias_id", Integer, primary_key=True, autoincrement=True),
-    Column("alias_display", String(255), nullable=False),
-    Column("alias_normalized", String(255), unique=True, nullable=False),
-    Column("canonical_vendor_id", Integer, nullable=False),
-    Column("canonical_vendor_name", String(255), nullable=False),
-    Column("evidence_note", String(1000), nullable=False),
-    Column("approved_by", String(100), nullable=False),
-    Column("created_at", String(50), nullable=False),
-)
-
-review_queue_table = Table(
-    "review_queue", metadata,
-    Column("review_id", Integer, primary_key=True, autoincrement=True),
-    Column("username", String(100), nullable=False),
-    Column("query_text", String(2000), nullable=False),
-    Column("reason_code", String(100), nullable=False),
-    Column("reason", String(2000), nullable=False),
-    Column("candidate_identifier", String(255)),
-    Column("status", String(30), default="OPEN", nullable=False),
-    Column("resolution_note", String(1000)),
-    Column("resolved_by", String(100)),
-    Column("resolved_audit_id", Integer),
-    Column("created_at", String(50), nullable=False),
-    Column("resolved_at", String(50)),
-)
-
-system_state_table = Table(
-    "system_state", metadata,
-    Column("state_key", String(64), primary_key=True),
-    Column("state_value", String(255), nullable=False),
-    Column("updated_at", String(50)),
-)
-
 
 def create_readonly_user(engine):
     """Create a read-only PostgreSQL user for the Finance Agent."""
@@ -332,6 +284,28 @@ def seed_data(engine):
             conn.execute(contract_terms_table.insert(), term_rows)
         print(f"  [+] Seeded {len(term_rows)} contract_terms records")
 
+    # Seed representative invoice_line_items for standard vendor #2 (Doyle Ltd) so
+    # line-item reconciliation paths contain durable ledger rows on initial bootstrap
+    # without altering the 30 controlled hard-cap breach periods in anomaly_manifest.json.
+    doyle_lines = [
+        {
+            "invoice_id": int(row["invoice_id"]),
+            "vendor_id": int(row["vendor_id"]),
+            "invoice_date": row["invoice_date"],
+            "category": "FIXED_FEE",
+            "quantity": 1.0,
+            "unit_rate": float(row["amount_due"]),
+            "amount": float(row["amount_due"]),
+            "recipient_name": None,
+        }
+        for row in rows
+        if int(row["vendor_id"]) == 2
+    ]
+    if doyle_lines:
+        with engine.begin() as conn:
+            conn.execute(invoice_line_items_table.insert(), doyle_lines)
+        print(f"  [+] Seeded {len(doyle_lines)} invoice_line_items records")
+
     with engine.begin() as conn:
         conn.execute(
             text("""
@@ -436,19 +410,65 @@ def seed_real_contracts_db(reset: bool = False) -> None:
     records = json.loads(REAL_METADATA_FILE.read_text(encoding="utf-8"))
     vendors, invoices = _build_real_contract_rows(records)
     engine = create_engine(REAL_DB_URL, echo=False)
-    existing = inspect(engine).get_table_names()
-    if "vendors" in existing:
-        if not reset:
-            print("  [SKIP] real_contracts_ledger.db already exists (pass --reset to rebuild)")
-            return
-        metadata.drop_all(engine)
+    try:
+        existing = inspect(engine).get_table_names()
+        if "vendors" in existing:
+            if not reset:
+                print("  [SKIP] real_contracts_ledger.db already exists (pass --reset to rebuild)")
+                return
+            metadata.drop_all(engine)
 
-    metadata.create_all(engine)
-    with engine.begin() as conn:
-        conn.execute(vendors_table.insert(), vendors)
-        conn.execute(invoices_table.insert(), invoices)
+        metadata.create_all(engine)
+        sec_line_items: list[dict] = []
+        for inv in invoices:
+            vid = int(inv["vendor_id"])
+            if vid == 102 and abs(float(inv["amount_due"]) - 11200.0) < 0.01:
+                sec_line_items.extend([
+                    {
+                        "invoice_id": int(inv["invoice_id"]),
+                        "vendor_id": vid,
+                        "invoice_date": inv["invoice_date"],
+                        "category": "RETAINER",
+                        "quantity": 1.0,
+                        "unit_rate": 10000.0,
+                        "amount": 10000.0,
+                        "recipient_name": None,
+                    },
+                    {
+                        "invoice_id": int(inv["invoice_id"]),
+                        "vendor_id": vid,
+                        "invoice_date": inv["invoice_date"],
+                        "category": "FIXED_FEE",
+                        "quantity": 1.0,
+                        "unit_rate": 1200.0,
+                        "amount": 1200.0,
+                        "recipient_name": None,
+                    },
+                ])
+            elif vid in (102, 103, 104):
+                sec_line_items.append({
+                    "invoice_id": int(inv["invoice_id"]),
+                    "vendor_id": vid,
+                    "invoice_date": inv["invoice_date"],
+                    "category": "RETAINER",
+                    "quantity": 1.0,
+                    "unit_rate": float(inv["amount_due"]),
+                    "amount": float(inv["amount_due"]),
+                    "recipient_name": None,
+                })
 
-    print(f"  [+] Seeded real_contracts_ledger.db ({len(vendors)} SEC vendors, {len(invoices)} invoices)")
+        with engine.begin() as conn:
+            conn.execute(vendors_table.insert(), vendors)
+            conn.execute(invoices_table.insert(), invoices)
+            if sec_line_items:
+                conn.execute(invoice_line_items_table.insert(), sec_line_items)
+
+        print(
+            f"  [+] Seeded real_contracts_ledger.db ({len(vendors)} SEC vendors, "
+            f"{len(invoices)} invoices, {len(sec_line_items)} line items)"
+        )
+    finally:
+        engine.dispose()
 
 
 def main():
