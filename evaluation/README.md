@@ -223,7 +223,7 @@ all **43/43** synthetic cases against the live FastAPI service (`0` LLM calls):
 
 ### Line-item obligation reconciliation check
 
-`evaluate_line_item_reconciliation.py` validates `obligation_engine.py` across 4 real-contract-inspired multi-line scenarios (overtime hours, milestone + cumulative lifetime ceiling, 3-founder per-recipient split, and legal expense reimbursement ceiling). The [latest run](results/line-item-reconciliation-20261227T105058Z.json) passed **4/4**, reducing naive flat-retainer alerts from **8** breach months to **3** true breaches (**5 false positives eliminated**, `62.5%` alert reduction).
+`evaluate_line_item_reconciliation.py` validates `obligation_engine.py` across 5 real-contract-inspired multi-line scenarios (overtime rate & `48h` threshold enforcement, milestone + cumulative lifetime ceiling, 3-founder per-recipient split, and legal expense reimbursement ceiling). The [latest run](results/line-item-reconciliation-20261229T162435Z.json) passed **5/5**, eliminating **6 false-positive breach months out of 9 naive alerts (`66.7%`)** while also flagging an under-cap invoice whose overtime hours were billed below the required 48-hour base threshold (`total_reconciled_breach_months = 4`).
 
 ### SEC EDGAR external contract evaluation
 
@@ -231,7 +231,7 @@ all **43/43** synthetic cases against the live FastAPI service (`0` LLM calls):
 late-fee analysis, live Chroma RAG (`real_contracts_validation`), and
 full 3-agent cross-domain graph execution (`data/real_contracts_ledger.db`)
 against 8 unmodified public SEC EDGAR Exhibit 10 filings (`data/real_contracts/`).
-The [latest `--with-chroma` run](results/real-contracts-20261227T105851Z.json) recorded:
+The [latest `--with-chroma` run](results/real-contracts-20261229T161913Z.json) recorded:
 
 - **8/8** strict single-cap & obligation-taxonomy accuracy (**6/6** recall = `100.0%`, `hard_cap=1/1`, `retainer_installment=4/4`, `stepped_schedule=1/1`, **0** false positives across `no_monetary_cap` filings including percentage escalation amendments) and **8/8** contract modifiers match
 - **8/8** exact vendor-entity binding and **8/8** GDPR / late-fee extraction
@@ -240,11 +240,10 @@ The [latest `--with-chroma` run](results/real-contracts-20261227T105851Z.json) r
 
 ### Frozen blind out-of-sample corpus (16 untouched CUAD + SEC EX-10 filings)
 
-`evaluate_blind_contracts.py` evaluates `contract_parser.py` in a locked single pass (`sha256: 00cdefde7e0edc0aa37f8c9d4289ecd890e642d518d5639ece39d48151c7017d`) against 16 completely unseen public agreements downloaded after locking the parser (`8` CUAD commercial contracts + `8` SEC EX-10 filings in `data/blind_contracts/`). The [frozen run](results/blind-contracts-20261227T105707Z.json) recorded:
+`evaluate_blind_contracts.py` evaluates `contract_parser.py` locked at `sha256: 00cdefde7e0edc0aa37f8c9d4289ecd890e642d518d5639ece39d48151c7017d` (`0` post-hoc regex edits) against 16 unseen public agreements downloaded after locking the parser (`8` CUAD commercial contracts + `8` SEC EX-10 filings in `data/blind_contracts/`):
 
-- **1.00 precision** (`0` false positives across 6 negative agreements)
-- **16/16** entity binding, **16/16** GDPR detection, and **16/16** late-fee extraction
-- **0.20 regex-only recall (`2/10`)** on unseen monthly compensation wording/HTML tables—empirically proving regex-only generalization limits and motivating the verbatim span-grounded hybrid extractor (`backend/app/core/grounded_extractor.py`).
+- **Regex-only baseline** ([`blind-contracts-20261229T162437Z.json`](results/blind-contracts-20261229T162437Z.json)): **`1.00` precision** (`0` FP across 6 negative agreements), **16/16** entity binding / GDPR / late-fee extraction, and **`0.20` (`2/10`) recall** (`6/16` exact amount-set matches).
+- **Hybrid live LLM + verbatim span-grounding (`--with-llm`)** ([`blind-contracts-hybrid-20261229T162412Z.json`](results/blind-contracts-hybrid-20261229T162412Z.json)): keeping the frozen parser byte-for-byte unchanged, invoking `grounded_extractor.py` on regex misses using live `gemini-3-flash-preview` raised blind recall from **`0.20` to `0.90` (`9/10`, `F1 = 0.9474`)** and exact amount-set matches from **`6/16` to `13/16`**, maintaining **`1.00` precision (`0` FP)** and **`0` ungrounded rejections**. Documented remaining misses: `blind_04` hit a transient provider `503 UNAVAILABLE`, while `blind_14` (`[2, 1500, 2500]`) and `blind_15` (`[2000]`) hit partial regex short-circuits.
 
 This evaluates extraction and pipeline wiring across public SEC filings with held-out ledger fixtures; it is not a general production-accuracy benchmark over private enterprise corpora.
 

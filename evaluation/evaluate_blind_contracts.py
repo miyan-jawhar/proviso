@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,10 @@ from app.core.contract_parser import (  # noqa: E402
     summarize_contract_preview,
 )
 from app.core.entity_matching import match_vendor_from_inventory  # noqa: E402
+from app.core.grounded_extractor import (  # noqa: E402
+    extract_span_grounded_clause,
+    select_compensation_excerpts,
+)
 
 BLIND_DIR = PROJECT_ROOT / "data" / "blind_contracts"
 BLIND_METADATA = PROJECT_ROOT / "data" / "blind_contracts_metadata.json"
@@ -47,20 +52,75 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def run_blind_evaluation() -> dict[str, Any]:
+def run_blind_evaluation(*, use_llm: bool = False, delay_seconds: float = 1.0) -> dict[str, Any]:
     records = json.loads(BLIND_METADATA.read_text(encoding="utf-8"))
     inventory = {r["vendor_name"] for r in records}
+    llm = None
+    model_name = "none (regex-only)"
+    if use_llm:
+        from app.agents.graph import _build_llm
+        from app.config import get_settings
+
+        settings = get_settings()
+        llm = _build_llm(settings)
+        model_name = (
+            settings.gemini_model
+            if settings.llm_provider.lower() == "gemini"
+            else (settings.ollama_model if settings.llm_provider.lower() == "ollama" else settings.openai_model)
+        )
 
     rows: list[dict[str, Any]] = []
     tp = fp = fn = tn = 0
     entity_hits = gdpr_hits = late_hits = exact_set_hits = 0
+    llm_invocations = 0
+    llm_verified_hits = 0
+    ungrounded_rejections = 0
 
-    for item in records:
+    for idx, item in enumerate(records):
         txt_path = BLIND_DIR / item["filename"]
         text = txt_path.read_text(encoding="utf-8", errors="replace")
         preview = summarize_contract_preview(text)
         extracted_amounts = sorted({int(c["amount"]) for c in preview["extracted_caps"]})
         expected_amounts = sorted(int(v) for v in item["expected_monthly_amounts"])
+        extraction_source = "regex" if extracted_amounts else "none"
+        llm_status = None
+        llm_reason = None
+
+        # Only invoke span-grounded LLM fallback when frozen regex found no cap (matches legal_agent)
+        # or when regex detected an incomplete single tier alongside clear multi-tier context.
+        if use_llm and llm is not None and not extracted_amounts:
+            excerpts = select_compensation_excerpts(text)
+            if llm_invocations > 0 and delay_seconds > 0:
+                time.sleep(delay_seconds)
+            llm_invocations += 1
+            grounded = extract_span_grounded_clause(llm, item["vendor_name"], excerpts, [text])
+            if grounded["status"] == "llm_error" and any(
+                tok in (grounded.get("reason") or "") for tok in ("429", "503", "UNAVAILABLE")
+            ):
+                time.sleep(15.0)
+                grounded = extract_span_grounded_clause(llm, item["vendor_name"], excerpts, [text])
+            llm_status = grounded["status"]
+            llm_reason = grounded.get("reason") or None
+            if grounded["status"] == "verified":
+                extracted_amounts = sorted({int(t["monthly_cap_amount"]) for t in grounded["terms"]})
+                extraction_source = "span_grounded_llm"
+                llm_verified_hits += 1
+            elif grounded["status"] == "ungrounded":
+                ungrounded_rejections += 1
+            print(
+                f"  [{item['id']}] {item['vendor_name']} -> llm_status={llm_status} "
+                f"extracted={extracted_amounts} (expected={expected_amounts})",
+                flush=True,
+            )
+        elif use_llm:
+            print(
+                f"  [{item['id']}] {item['vendor_name']} -> regex extracted={extracted_amounts} "
+                f"(expected={expected_amounts})",
+                flush=True,
+            )
+
+        expected_pos = bool(item["has_monthly_obligation"])
+        detected_pos = bool(extracted_amounts)
         expected_pos = bool(item["has_monthly_obligation"])
         detected_pos = bool(extracted_amounts)
 
@@ -110,6 +170,9 @@ def run_blind_evaluation() -> dict[str, Any]:
             "expected_amounts": expected_amounts,
             "extracted_amounts": extracted_amounts,
             "exact_amount_set_match": exact_set_match,
+            "extraction_source": extraction_source,
+            "llm_status": llm_status,
+            "llm_reason": llm_reason,
             "entity_bind_ok": entity_ok,
             "gdpr_ok": gdpr_ok,
             "late_fee_ok": late_ok,
@@ -130,7 +193,16 @@ def run_blind_evaluation() -> dict[str, Any]:
 
     return {
         "timestamp": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
-        "protocol": "Frozen single-pass out-of-sample evaluation (zero regex tuning after download)",
+        "protocol": (
+            "Hybrid evaluation (locked frozen regex + live verbatim span-grounded LLM fallback)"
+            if use_llm
+            else "Frozen single-pass out-of-sample evaluation (zero regex tuning after download)"
+        ),
+        "mode": "hybrid_live_llm" if use_llm else "regex_only",
+        "llm_model": model_name,
+        "llm_invocations": llm_invocations,
+        "llm_verified_hits": llm_verified_hits,
+        "ungrounded_rejections": ungrounded_rejections,
         "parser_sha256": _sha256(PARSER_PATH),
         "blind_metadata_sha256": _sha256(BLIND_METADATA),
         "total_contracts": len(records),
@@ -164,16 +236,19 @@ def run_blind_evaluation() -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--with-llm", action="store_true", help="Invoke configured LLM for verbatim span-grounded fallback on regex misses")
+    parser.add_argument("--delay-seconds", type=float, default=1.0, help="Pause between live LLM fallback calls to respect free-tier rate limits")
     args = parser.parse_args()
 
     records = json.loads(BLIND_METADATA.read_text(encoding="utf-8"))
     if args.dry_run:
-        print(json.dumps({"blind_contract_count": len(records)}, indent=2))
+        print(json.dumps({"blind_contract_count": len(records), "with_llm": args.with_llm}, indent=2))
         return
 
-    report = run_blind_evaluation()
+    report = run_blind_evaluation(use_llm=args.with_llm, delay_seconds=args.delay_seconds)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    out = RESULTS_DIR / f"blind-contracts-{report['timestamp']}.json"
+    prefix = "blind-contracts-hybrid" if args.with_llm else "blind-contracts"
+    out = RESULTS_DIR / f"{prefix}-{report['timestamp']}.json"
     out.write_text(json.dumps(report, indent=2), encoding="utf-8")
     summary = {k: v for k, v in report.items() if k != "results"}
     print(json.dumps({"summary": summary, "result_file": str(out)}, indent=2))

@@ -1,0 +1,394 @@
+{
+  "timestamp": "20261229T162437Z",
+  "protocol": "Frozen single-pass out-of-sample evaluation (zero regex tuning after download)",
+  "mode": "regex_only",
+  "llm_model": "none (regex-only)",
+  "llm_invocations": 0,
+  "llm_verified_hits": 0,
+  "ungrounded_rejections": 0,
+  "parser_sha256": "00cdefde7e0edc0aa37f8c9d4289ecd890e642d518d5639ece39d48151c7017d",
+  "blind_metadata_sha256": "bbe272aa58fecd3008255427fd3e6e55129b44499cfbb5b1d0131a0adb9aa10d",
+  "total_contracts": 16,
+  "obligation_presence_metrics": {
+    "tp": 2,
+    "fp": 0,
+    "fn": 8,
+    "tn": 6,
+    "precision": 1.0,
+    "recall": 0.2,
+    "f1": 0.3333
+  },
+  "exact_amount_set_matches": "6/16",
+  "entity_binding_accuracy": "16/16",
+  "gdpr_accuracy": "16/16",
+  "late_fee_accuracy": "16/16",
+  "unseen_failure_modes": [
+    {
+      "id": "blind_01",
+      "vendor_name": "i-on interactive",
+      "source_dataset": "CUADv1",
+      "detail": "expected=[450], extracted=[]"
+    },
+    {
+      "id": "blind_04",
+      "vendor_name": "Wildform, Inc.",
+      "source_dataset": "CUADv1",
+      "detail": "expected=[10000, 22500], extracted=[]"
+    },
+    {
+      "id": "blind_05",
+      "vendor_name": "Mobimagic Co., Ltd.",
+      "source_dataset": "CUADv1",
+      "detail": "expected=[970000], extracted=[]"
+    },
+    {
+      "id": "blind_09",
+      "vendor_name": "Dominion Resources, Inc.",
+      "source_dataset": "SEC_EDGAR",
+      "detail": "expected=[30000], extracted=[]"
+    },
+    {
+      "id": "blind_11",
+      "vendor_name": "Avenue Group, Inc.",
+      "source_dataset": "SEC_EDGAR",
+      "detail": "expected=[5000, 25000], extracted=[]"
+    },
+    {
+      "id": "blind_12",
+      "vendor_name": "Material Sciences Corporation",
+      "source_dataset": "SEC_EDGAR",
+      "detail": "expected=[28000, 40000], extracted=[]"
+    },
+    {
+      "id": "blind_13",
+      "vendor_name": "SLM Advisory Services LLC",
+      "source_dataset": "SEC_EDGAR",
+      "detail": "expected=[20000], extracted=[]"
+    },
+    {
+      "id": "blind_14",
+      "vendor_name": "Noise Cancellation Technologies, Inc.",
+      "source_dataset": "SEC_EDGAR",
+      "detail": "expected=[1500, 2500], extracted=[2, 1500, 2500]"
+    },
+    {
+      "id": "blind_15",
+      "vendor_name": "Brown Shoe Company, Inc.",
+      "source_dataset": "SEC_EDGAR",
+      "detail": "expected=[2000, 20000, 40000, 47917], extracted=[2000]"
+    },
+    {
+      "id": "blind_16",
+      "vendor_name": "ALREM LLC",
+      "source_dataset": "SEC_EDGAR",
+      "detail": "expected=[37500], extracted=[]"
+    }
+  ],
+  "results": [
+    {
+      "id": "blind_01",
+      "source_dataset": "CUADv1",
+      "vendor_name": "i-on interactive",
+      "expected_amounts": [
+        450
+      ],
+      "extracted_amounts": [],
+      "exact_amount_set_match": false,
+      "extraction_source": "none",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": null,
+      "detected_effective_date": null,
+      "miss_reason": "expected=[450], extracted=[]"
+    },
+    {
+      "id": "blind_02",
+      "source_dataset": "CUADv1",
+      "vendor_name": "Kiromic, Inc",
+      "expected_amounts": [],
+      "extracted_amounts": [],
+      "exact_amount_set_match": true,
+      "extraction_source": "none",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": null,
+      "detected_effective_date": "2018-07-01",
+      "miss_reason": null
+    },
+    {
+      "id": "blind_03",
+      "source_dataset": "CUADv1",
+      "vendor_name": "REYNOLDS CONSUMER PRODUCTS LLC",
+      "expected_amounts": [],
+      "extracted_amounts": [],
+      "exact_amount_set_match": true,
+      "extraction_source": "none",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": 2.0,
+      "detected_effective_date": "2019-11-01",
+      "miss_reason": null
+    },
+    {
+      "id": "blind_04",
+      "source_dataset": "CUADv1",
+      "vendor_name": "Wildform, Inc.",
+      "expected_amounts": [
+        10000,
+        22500
+      ],
+      "extracted_amounts": [],
+      "exact_amount_set_match": false,
+      "extraction_source": "none",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": null,
+      "detected_effective_date": "2005-04-04",
+      "miss_reason": "expected=[10000, 22500], extracted=[]"
+    },
+    {
+      "id": "blind_05",
+      "source_dataset": "CUADv1",
+      "vendor_name": "Mobimagic Co., Ltd.",
+      "expected_amounts": [
+        970000
+      ],
+      "extracted_amounts": [],
+      "exact_amount_set_match": false,
+      "extraction_source": "none",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": null,
+      "detected_effective_date": null,
+      "miss_reason": "expected=[970000], extracted=[]"
+    },
+    {
+      "id": "blind_06",
+      "source_dataset": "CUADv1",
+      "vendor_name": "Global Technologies, Ltd",
+      "expected_amounts": [],
+      "extracted_amounts": [],
+      "exact_amount_set_match": true,
+      "extraction_source": "none",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": null,
+      "detected_effective_date": "2020-01-02",
+      "miss_reason": null
+    },
+    {
+      "id": "blind_07",
+      "source_dataset": "CUADv1",
+      "vendor_name": "Commerce One, Inc.",
+      "expected_amounts": [],
+      "extracted_amounts": [],
+      "exact_amount_set_match": true,
+      "extraction_source": "none",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": null,
+      "detected_effective_date": "1999-10-29",
+      "miss_reason": null
+    },
+    {
+      "id": "blind_08",
+      "source_dataset": "CUADv1",
+      "vendor_name": "Vayyar Imaging Ltd.",
+      "expected_amounts": [],
+      "extracted_amounts": [],
+      "exact_amount_set_match": true,
+      "extraction_source": "none",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": null,
+      "detected_effective_date": "2019-07-31",
+      "miss_reason": null
+    },
+    {
+      "id": "blind_09",
+      "source_dataset": "SEC_EDGAR",
+      "vendor_name": "Dominion Resources, Inc.",
+      "expected_amounts": [
+        30000
+      ],
+      "extracted_amounts": [],
+      "exact_amount_set_match": false,
+      "extraction_source": "none",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": null,
+      "detected_effective_date": null,
+      "miss_reason": "expected=[30000], extracted=[]"
+    },
+    {
+      "id": "blind_10",
+      "source_dataset": "SEC_EDGAR",
+      "vendor_name": "Blount International, Inc.",
+      "expected_amounts": [],
+      "extracted_amounts": [],
+      "exact_amount_set_match": true,
+      "extraction_source": "none",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": null,
+      "detected_effective_date": "2001-02-02",
+      "miss_reason": null
+    },
+    {
+      "id": "blind_11",
+      "source_dataset": "SEC_EDGAR",
+      "vendor_name": "Avenue Group, Inc.",
+      "expected_amounts": [
+        5000,
+        25000
+      ],
+      "extracted_amounts": [],
+      "exact_amount_set_match": false,
+      "extraction_source": "none",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": null,
+      "detected_effective_date": "2008-03-23",
+      "miss_reason": "expected=[5000, 25000], extracted=[]"
+    },
+    {
+      "id": "blind_12",
+      "source_dataset": "SEC_EDGAR",
+      "vendor_name": "Material Sciences Corporation",
+      "expected_amounts": [
+        28000,
+        40000
+      ],
+      "extracted_amounts": [],
+      "exact_amount_set_match": false,
+      "extraction_source": "none",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": null,
+      "detected_effective_date": "2004-05-05",
+      "miss_reason": "expected=[28000, 40000], extracted=[]"
+    },
+    {
+      "id": "blind_13",
+      "source_dataset": "SEC_EDGAR",
+      "vendor_name": "SLM Advisory Services LLC",
+      "expected_amounts": [
+        20000
+      ],
+      "extracted_amounts": [],
+      "exact_amount_set_match": false,
+      "extraction_source": "none",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": null,
+      "detected_effective_date": null,
+      "miss_reason": "expected=[20000], extracted=[]"
+    },
+    {
+      "id": "blind_14",
+      "source_dataset": "SEC_EDGAR",
+      "vendor_name": "Noise Cancellation Technologies, Inc.",
+      "expected_amounts": [
+        1500,
+        2500
+      ],
+      "extracted_amounts": [
+        2,
+        1500,
+        2500
+      ],
+      "exact_amount_set_match": false,
+      "extraction_source": "regex",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": null,
+      "detected_effective_date": null,
+      "miss_reason": "expected=[1500, 2500], extracted=[2, 1500, 2500]"
+    },
+    {
+      "id": "blind_15",
+      "source_dataset": "SEC_EDGAR",
+      "vendor_name": "Brown Shoe Company, Inc.",
+      "expected_amounts": [
+        2000,
+        20000,
+        40000,
+        47917
+      ],
+      "extracted_amounts": [
+        2000
+      ],
+      "exact_amount_set_match": false,
+      "extraction_source": "regex",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": null,
+      "detected_effective_date": null,
+      "miss_reason": "expected=[2000, 20000, 40000, 47917], extracted=[2000]"
+    },
+    {
+      "id": "blind_16",
+      "source_dataset": "SEC_EDGAR",
+      "vendor_name": "ALREM LLC",
+      "expected_amounts": [
+        37500
+      ],
+      "extracted_amounts": [],
+      "exact_amount_set_match": false,
+      "extraction_source": "none",
+      "llm_status": null,
+      "llm_reason": null,
+      "entity_bind_ok": true,
+      "gdpr_ok": true,
+      "late_fee_ok": true,
+      "detected_late_fee": null,
+      "detected_effective_date": "2024-05-01",
+      "miss_reason": "expected=[37500], extracted=[]"
+    }
+  ]
+}

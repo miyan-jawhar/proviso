@@ -138,6 +138,35 @@ SCENARIOS: list[dict[str, Any]] = [
         "expected_reconciled_breaches": 1,
         "expected_fp_eliminated": 1,
     },
+    {
+        "id": "recon_overtime_threshold_shortfall",
+        "name": "Great Lakes Overtime Threshold — Rejects OT Before 48h Base Hours Met",
+        "contract": {
+            "effective_date": "2023-01-01",
+            "expiry_date": "2024-12-31",
+            "monthly_cap": 12864,
+            "obligation_type": "fixed_retainer",
+            "contract_modifiers": {
+                "overtime_hours_threshold": 48,
+                "overtime_hourly_rate": 268.0,
+            },
+        },
+        "invoices": [
+            {"invoice_id": 40, "invoice_date": "2023-08-15", "amount_due": 15544.0},
+            {"invoice_id": 41, "invoice_date": "2023-09-15", "amount_due": 10720.0},
+        ],
+        "line_items": [
+            # Month 1: 48 base hours met -> $2,680 overtime authorized cleanly
+            {"invoice_id": 40, "invoice_date": "2023-08-15", "category": "RETAINER", "quantity": 48, "unit_rate": 268, "amount": 12864},
+            {"invoice_id": 40, "invoice_date": "2023-08-15", "category": "OVERTIME_HOURS", "quantity": 10, "unit_rate": 268, "amount": 2680},
+            # Month 2: only 30 base hours logged (< 48h threshold) -> overtime rejected even under gross monthly cap
+            {"invoice_id": 41, "invoice_date": "2023-09-15", "category": "RETAINER", "quantity": 30, "unit_rate": 268, "amount": 8040},
+            {"invoice_id": 41, "invoice_date": "2023-09-15", "category": "OVERTIME_HOURS", "quantity": 10, "unit_rate": 268, "amount": 2680},
+        ],
+        "expected_naive_breaches": 1,
+        "expected_reconciled_breaches": 1,
+        "expected_fp_eliminated": 1,
+    },
 ]
 
 

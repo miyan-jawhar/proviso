@@ -76,9 +76,12 @@ and `system_state`—excluding `users`, `refresh_tokens`, `query_audit_logs`, an
 `review_queue`) and unprivileged `appuser` containers.
 JWT enforces `type=access` on protected `/query`, `/feedback`, and `/analytics/*`
 routes while rotating and tracking refresh token JTIs in `refresh_tokens` to reject
-replay attacks. SlowAPI applies per-client rate limits on `/query` and `/auth/*`,
-and `/query` and `/contracts/ingest` execute heavy synchronous agent/embedding work
-off the ASGI event loop.
+replay attacks. Global mutation routes (`POST /contracts/ingest`, `POST /invoices/upload`,
+`POST /reviews/{id}/approve-alias`) require `role=admin`, and review dismissal requires
+admin privilege or review ownership (`403` otherwise). SlowAPI applies per-client rate
+limits on `/query` and `/auth/*`, `/analytics/cost-overview` separates totals strictly per
+contract currency (`totals_by_currency`), and `/query` and `/contracts/ingest` execute
+heavy synchronous agent/embedding work off the ASGI event loop.
 
 These controls are prototype safeguards, not a production security
 certification. Proviso does not provide enterprise identity management,

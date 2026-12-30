@@ -123,12 +123,14 @@ python evaluation/evaluate_real_contracts.py --with-chroma
 
 Latest recorded runs:
 - **All 50 generated vendor contracts in ChromaDB** (`evaluation/results/all-contracts-cap-20261227T105830Z.json`): **50/50 (100.0%)** exact single-cap extraction via `legal_agent`, **0** false `ambiguous_effective_dated_cap_terms` escalations.
-- **Whole-ledger & vendor-identity checks** (`evaluation/results/cap-detection-20261227T105800Z.json`, `evaluation/results/vendor-identity-20261227T105808Z.json`): **30/30** breach periods across **1,145** eligible vendor-months (**0** FP, **0** FN; F1 = `1.0`) and **12/12** vendor-identity boundary checks (**0.0** unsafe binding rate).
+- **Whole-ledger & vendor-identity checks** (`evaluation/results/cap-detection-20261229T161917Z.json`, `evaluation/results/vendor-identity-20261227T105808Z.json`): **30/30** breach periods across **1,145** eligible vendor-months (**0** FP, **0** FN; F1 = `1.0`) and **12/12** vendor-identity boundary checks (**0.0** unsafe binding rate).
 - **Live 43-case API suite** (`evaluation/results/evaluation-20261227T105759Z.json`): **43/43 (100.0%)** case pass rate (`100.0%` routing, citations, SQL trace, security rejection, and human-review handoffs; `0.0%` unsafe conclusions).
-- **Line-item obligation reconciliation** (`evaluation/results/line-item-reconciliation-20261227T105058Z.json`): `backend/app/core/obligation_engine.py` evaluates `invoice_line_items` categories (`RETAINER`, `OVERTIME_HOURS`, `EXPENSE_REIMBURSEMENT`, `MILESTONE`, `DEPOSIT`, `FIXED_FEE`) across base+overtime, pass-through caps, cumulative aggregate ceilings, and per-recipient multipliers—passing **4/4** scenarios and reducing naive retainer breach alerts from **8** to **3** (**5** false positives eliminated, **62.5%** reduction).
-- **Unmodified SEC EDGAR Exhibit 10 corpus — 8 filings** (`evaluation/results/real-contracts-20261227T105851Z.json`): **8/8** strict single-cap & obligation-taxonomy accuracy (**6/6** recall, **1/1** `hard_cap`, **4/4** `fixed_retainer`/`fixed_installment`, **1/1** `stepped_schedule`, **0** false positives across `no_monetary_cap` / percentage-escalation amendments), **8/8** contract modifiers match, **8/8** exact entity binding, **8/8** GDPR detection, **8/8** late-fee extraction, **13/13** live Chroma RAG policy checks (**mean Precision@k = 1.0**), and **5/5** end-to-end 3-agent SEC scorecards (`legal_agent -> finance_agent -> risk_synthesizer`, 0 LLM calls).
-- **Frozen blind out-of-sample corpus — 16 untouched CUAD + SEC EX-10 filings** (`data/blind_contracts/`, `evaluation/results/blind-contracts-20261227T105707Z.json`): Run once with `contract_parser.py` locked (`0` post-hoc regex edits). Achieved **`1.0` precision** (`0` FP across 6 negative contracts), **16/16** entity binding, **16/16** GDPR detection, **16/16** late-fee extraction, and **`0.20` (`2/10`) regex-only recall** on varied unseen legal formatting—empirically motivating the verbatim span-grounded LLM fallback (`backend/app/core/grounded_extractor.py`).
-- **Documented boundaries:** Non-overlapping stepped quarterly schedules (`Applife Digital Solutions Inc.`) compile deterministic tier-aware SQL, whereas mid-month rate changes escalate `ambiguous_effective_dated_cap_terms`; unapproved shorthand queries (`"Alpha Cloud"`, `"Factor Bioscience"`) enqueue in `review_queue` and require explicit alias approval in `vendor_aliases` before binding; CI defines a `postgres-chroma-integration` workflow alongside unit, `mypy`, and headless Streamlit `AppTest` checks, while live multi-container boot on local Docker Desktop requires a running Docker Engine daemon.
+- **Line-item obligation reconciliation** (`evaluation/results/line-item-reconciliation-20261229T162435Z.json`): `backend/app/core/obligation_engine.py` evaluates `invoice_line_items` (`RETAINER`, `OVERTIME_HOURS` with `overtime_hours_threshold` enforcement, `EXPENSE_REIMBURSEMENT`, `MILESTONE`, `DEPOSIT`, `FIXED_FEE`) across base+overtime, pass-through caps, cumulative aggregate ceilings, and per-recipient multipliers—passing **5/5** scenarios (**6** false-positive breach months eliminated out of **9** naive alerts, plus catching an under-cap overtime threshold violation).
+- **Unmodified SEC EDGAR Exhibit 10 corpus — 8 filings** (`evaluation/results/real-contracts-20261229T161913Z.json`): **8/8** strict single-cap & obligation-taxonomy accuracy (**6/6** recall, **1/1** `hard_cap`, **4/4** `fixed_retainer`/`fixed_installment`, **1/1** `stepped_schedule`, **0** false positives across `no_monetary_cap` / percentage-escalation amendments), **8/8** contract modifiers match, **8/8** exact entity binding, **8/8** GDPR detection, **8/8** late-fee extraction, **13/13** live Chroma RAG policy checks (**mean Precision@k = 1.0**), and **5/5** end-to-end 3-agent SEC scorecards (`legal_agent -> finance_agent -> risk_synthesizer`, 0 LLM calls).
+- **Frozen blind out-of-sample corpus — 16 untouched CUAD + SEC EX-10 filings** (`data/blind_contracts/`, locked parser `sha256: 00cdefde...`):
+  - *Regex-only baseline* (`evaluation/results/blind-contracts-20261229T162437Z.json`): **`1.0` precision** (`0` FP across 6 negative contracts), **16/16** entity binding / GDPR / late-fee extraction, **`0.20` (`2/10`) recall** (`6/16` exact amount sets).
+  - *Hybrid live LLM + verbatim span-grounding (`evaluate_blind_contracts.py --with-llm`, `evaluation/results/blind-contracts-hybrid-20261229T162412Z.json`)*: keeping the frozen parser untouched, `grounded_extractor.py` (`gemini-3-flash-preview`) raised blind recall from **`0.20` to `0.90` (`9/10`, `F1 = 0.9474`)** and exact amount-set matches from **`6/16` to `13/16`**, with **`1.00` precision (`0` FP)** and **`0` ungrounded hallucinations** (remaining misses: 1 transient `503` on `blind_04`, plus 2 partial regex short-circuits on `blind_14` and `blind_15`).
+- **Documented boundaries:** Non-overlapping stepped quarterly schedules (`Applife Digital Solutions Inc.`) compile deterministic tier-aware SQL, whereas mid-month rate changes escalate `ambiguous_effective_dated_cap_terms`; unapproved shorthand queries (`"Alpha Cloud"`, `"Factor Bioscience"`) enqueue in `review_queue` and require administrator approval in `vendor_aliases` before binding; CI defines both unit/`mypy`/unmocked-FastAPI `AppTest` checks and a `postgres-chroma-integration` workflow, while live multi-container boot locally requires an active Docker Engine daemon.
 
 > **Scope note:** The 8 SEC filings test extraction, retrieval precision, and 3-agent scorecard wiring against real filing language paired with synthetic held-out SEC ledger invoices; they remain an engineering validation sample rather than a production benchmark.
 
@@ -225,12 +227,12 @@ Gemini is invoked only when a query requires open-ended supervisor, legal, or fi
 # Validate the 43-case evaluation manifest (no API calls)
 python evaluation/run_evaluation.py --dry-run
 
-# Run unit, security, identity-boundary, HITL alias, and risk-synthesizer tests
+# Run unit, security/RBAC, identity-boundary, HITL alias, and risk-synthesizer tests
 cd backend
 python -m unittest discover -s tests -v
 cd ..
 
-# Run headless Streamlit AppTest smoke & multi-currency UI checks
+# Run headless Streamlit AppTest checks (mocked multi-currency + unmocked live TCP FastAPI UI flow)
 pytest frontend/tests/test_pages.py -v
 
 # Static type check & linter
@@ -240,11 +242,12 @@ ruff check backend/ evaluation/ scripts/ frontend/
 # Evaluate all 50 vendor contracts in live ChromaDB via legal_agent (no LLM)
 python evaluation/evaluate_all_contracts_cap.py
 
-# Evaluate line-item obligation reconciliation (overtime, expenses, aggregate, per-recipient)
+# Evaluate line-item obligation reconciliation (overtime threshold, expenses, aggregate, per-recipient)
 python evaluation/evaluate_line_item_reconciliation.py
 
-# Evaluate frozen out-of-sample generalization across 16 untouched CUAD/SEC filings
+# Evaluate frozen out-of-sample generalization across 16 untouched CUAD/SEC filings (regex baseline + optional live LLM hybrid)
 python evaluation/evaluate_blind_contracts.py
+python evaluation/evaluate_blind_contracts.py --with-llm --delay-seconds 3.0
 
 # Evaluate multi-currency extraction, Chroma P@k, and SEC scorecards against held-out filings
 python evaluation/evaluate_real_contracts.py --with-chroma
@@ -299,7 +302,7 @@ All anomalies below are injected by the data generators to establish known groun
 
 ## Security Controls
 
-- **JWT Authentication**: `PyJWT` tokens (`type=access` enforced on protected `/query`, `/feedback`, `/query/history`, `/reviews`, `/aliases`, `/ingest/*`, and `/analytics/*` routes; `type=refresh` tracked by `jti` in `refresh_tokens` with one-time rotation and replay revocation on `/auth/refresh`) with mandatory Argon2 password hashing (`pwdlib`).
+- **JWT & RBAC Authorization**: `PyJWT` tokens (`type=access` enforced on protected `/query`, `/feedback`, `/query/history`, `/reviews`, `/aliases`, `/ingest/*`, and `/analytics/*` routes; `type=refresh` tracked by `jti` in `refresh_tokens` with one-time rotation and replay revocation on `/auth/refresh`) with mandatory Argon2 password hashing (`pwdlib`). Global write and governance routes (`POST /contracts/ingest`, `POST /invoices/upload`, `POST /reviews/{id}/approve-alias`) enforce `role == 'admin'`, while `POST /reviews/{id}/dismiss` requires administrator role or ownership by the creating user (`403 Forbidden` otherwise).
 - **SQL Guardrails**: `sqlglot` parses single statements and permits only read-only `SELECT`/`UNION` ASTs over the `vendors`, `invoices`, `contract_terms`, `invoice_line_items`, and `vendor_aliases` allow-list, backed by regex defense in depth.
 - **Database Isolation**: Finance and live analytics queries execute via an automated least-privilege PostgreSQL `readonly_agent` role (`SELECT` granted on `vendors`, `invoices`, `contract_terms`, `invoice_line_items`, `vendor_aliases`, and `system_state`—excluding `users`, `refresh_tokens`, `query_audit_logs`, and `review_queue`) in Docker or SQLite `PRAGMA query_only` locally; dashboards read authenticated API routes rather than raw data volumes.
 - **Input Sanitization & Span Grounding**: Prompt/SQL injection checks, verbatim substring/numeric verification on LLM-proposed clauses (`ungrounded_extraction` gate), off-loop threadpool execution (`asyncio.to_thread`), generic 500 error masking, and per-IP SlowAPI rate limiting (configurable `RATE_LIMIT_STORAGE_URI`).
@@ -313,10 +316,10 @@ These controls reduce risk for prototype validation; they are not a substitute f
 
 1. **Chat**: Natural-language query interface with inline citations, SQL, trace expanders, and `.md`/`.json` audit brief export.
 2. **Risk Dashboard**: Compliance heatmap, risk distribution, and GDPR gap overview backed by authenticated live SQL (`contract_terms` + `vendors` + `invoices`).
-3. **Cost Analytics**: Live SQL spend trends, multi-currency cap-vs-actual comparisons, false-positive reconciliation metrics, and duplicate payment candidates.
-4. **XAI Explorer**: Agent topology, indexed contract browser, persisted `/query/history` logs, feedback analytics, and closed-loop **HITL Review & Alias Registry**.
+3. **Cost Analytics**: Live SQL spend trends, per-currency KPI and cap-vs-actual scoping (`totals_by_currency`, never summing mixed currencies unscaled), false-positive reconciliation metrics, and duplicate payment candidates.
+4. **XAI Explorer**: Agent topology, indexed contract browser, persisted `/query/history` logs, feedback analytics, and role-gated **HITL Review & Alias Registry**.
 5. **Proof View**: Side-by-side average-invoice baseline vs. contract-valid monthly sum (with per-vendor currency & line-item allowance math), interactive **Live Agent Audit** (`RiskScorecard`), and downloadable exception memos.
-6. **Upload & Audit**: Self-service PDF/TXT contract ingestion (auto-parsing term dates, caps, obligation types, and GDPR/penalty flags into both ChromaDB and SQL `contract_terms`), line-item CSV loading (`<= 10 MB`), and live 3-agent audit workbench.
+6. **Upload & Audit**: Administrator-gated PDF/TXT contract ingestion (auto-parsing term dates, caps, obligation types, and GDPR/penalty flags into both ChromaDB and SQL `contract_terms`), `invoice_ref`-consolidated line-item CSV loading (`<= 10 MB`), and live 3-agent audit workbench.
 
 ---
 

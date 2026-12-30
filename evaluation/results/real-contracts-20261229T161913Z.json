@@ -1,0 +1,511 @@
+{
+  "timestamp": "20261229T161913Z",
+  "corpus": "US SEC EDGAR Exhibit 10 public filings",
+  "metadata_sha256": "ea79a4e8c4a549ae0525771cef8a9b7126fa9683bf6cbd5e1dd467a99ce2eaaa",
+  "cases_sha256": "29f659f801c41022ea5570887f89a782616ad68a6a55a89c0a7c4efbb0337d5f",
+  "summary": {
+    "total": 8,
+    "strict_single_cap_accuracy": "8/8",
+    "obligation_taxonomy": {
+      "hard_cap": "1/1",
+      "fixed_retainer_or_installment": "4/4",
+      "stepped_schedule": "1/1"
+    },
+    "modifiers_detected_accuracy": "8/8",
+    "cap_recall": 1.0,
+    "cap_recall_ratio": "6/6",
+    "cap_false_positives": 0,
+    "entity_binding_accuracy": "8/8",
+    "gdpr_detection_accuracy": "8/8",
+    "late_fee_extraction": "8/8",
+    "mean_retrieval_precision_at_k": 1.0,
+    "cross_domain_sec_scorecards": "5/5"
+  },
+  "documented_failure_modes": [
+    "Strict Entity Boundary (sec_009): partial/unindexed vendor name safely escalated rather than fuzzy-matched.",
+    "Strict Entity Boundary (sec_012): partial/unindexed vendor name safely escalated rather than fuzzy-matched."
+  ],
+  "results": [
+    {
+      "filename": "sec_ex10_factor_bioscience.txt",
+      "vendor_name": "Factor Bioscience Inc.",
+      "sec_form": "8-K / Exhibit 10.1",
+      "filing_date": "2022-09-15",
+      "currency": "USD",
+      "expected_cap": 416667,
+      "expected_gdpr": false,
+      "expected_late_fee": 1.5,
+      "clause_type_expected": "fixed_installment",
+      "clause_types_detected": [
+        "fixed_installment"
+      ],
+      "clause_type_pass": true,
+      "modifiers_detected": [
+        "aggregate_cap",
+        "milestone_credits",
+        "upfront_deposit"
+      ],
+      "modifiers_pass": true,
+      "extracted_caps": [
+        416667
+      ],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (fixed_installment)",
+      "entity_bind_pass": true,
+      "gdpr_detected": false,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": 1.5,
+      "late_fee_extraction_pass": true
+    },
+    {
+      "filename": "sec_ex10_caredx_consulting.txt",
+      "vendor_name": "CareDx, Inc.",
+      "sec_form": "10-Q / Exhibit 10.2",
+      "filing_date": "2022-08-04",
+      "currency": "USD",
+      "expected_cap": 10000,
+      "expected_gdpr": false,
+      "expected_late_fee": null,
+      "clause_type_expected": "fixed_retainer",
+      "clause_types_detected": [
+        "fixed_retainer"
+      ],
+      "clause_type_pass": true,
+      "modifiers_detected": [
+        "aggregate_cap",
+        "milestone_bonus",
+        "reimbursable_expenses"
+      ],
+      "modifiers_pass": true,
+      "extracted_caps": [
+        10000
+      ],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (fixed_retainer)",
+      "entity_bind_pass": true,
+      "gdpr_detected": false,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": null,
+      "late_fee_extraction_pass": true
+    },
+    {
+      "filename": "sec_ex10_great_lakes_consulting.txt",
+      "vendor_name": "Great Lakes Dredge & Dock Company, LLC",
+      "sec_form": "10-Q / Exhibit 10.1",
+      "filing_date": "2023-05-02",
+      "currency": "USD",
+      "expected_cap": 12864,
+      "expected_gdpr": false,
+      "expected_late_fee": null,
+      "clause_type_expected": "fixed_retainer",
+      "clause_types_detected": [
+        "fixed_retainer"
+      ],
+      "clause_type_pass": true,
+      "modifiers_detected": [
+        "aggregate_cap",
+        "overtime_hourly_rate",
+        "overtime_hours_threshold",
+        "reimbursable_expenses",
+        "reimbursement_cap"
+      ],
+      "modifiers_pass": true,
+      "extracted_caps": [
+        12864
+      ],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (fixed_retainer)",
+      "entity_bind_pass": true,
+      "gdpr_detected": false,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": null,
+      "late_fee_extraction_pass": true
+    },
+    {
+      "filename": "sec_ex10_ibotta_consulting.txt",
+      "vendor_name": "Ibotta, Inc.",
+      "sec_form": "10-Q / Exhibit 10.2",
+      "filing_date": "2025-05-15",
+      "currency": "USD",
+      "expected_cap": 500,
+      "expected_gdpr": false,
+      "expected_late_fee": null,
+      "clause_type_expected": "fixed_retainer",
+      "clause_types_detected": [
+        "fixed_retainer"
+      ],
+      "clause_type_pass": true,
+      "modifiers_detected": [
+        "reimbursable_expenses",
+        "reimbursement_cap"
+      ],
+      "modifiers_pass": true,
+      "extracted_caps": [
+        500
+      ],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (fixed_retainer)",
+      "entity_bind_pass": true,
+      "gdpr_detected": false,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": null,
+      "late_fee_extraction_pass": true
+    },
+    {
+      "filename": "sec_ex10_gigcapital4_services.txt",
+      "vendor_name": "GigCapital4, Inc.",
+      "sec_form": "S-1 / Exhibit 10.10",
+      "filing_date": "2021-02-12",
+      "currency": "USD",
+      "expected_cap": 15000,
+      "expected_gdpr": false,
+      "expected_late_fee": null,
+      "clause_type_expected": "hard_cap",
+      "clause_types_detected": [
+        "hard_cap"
+      ],
+      "clause_type_pass": true,
+      "modifiers_detected": [
+        "reimbursable_expenses"
+      ],
+      "modifiers_pass": true,
+      "extracted_caps": [
+        15000
+      ],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (hard_cap)",
+      "entity_bind_pass": true,
+      "gdpr_detected": false,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": null,
+      "late_fee_extraction_pass": true
+    },
+    {
+      "filename": "sec_ex10_inclin_oramed_msa.txt",
+      "vendor_name": "InClin, Inc.",
+      "sec_form": "8-K / Exhibit 10.1",
+      "filing_date": "2024-09-26",
+      "currency": "USD",
+      "expected_cap": null,
+      "expected_gdpr": true,
+      "expected_late_fee": 1.0,
+      "clause_type_expected": "no_monetary_cap",
+      "clause_types_detected": [],
+      "clause_type_pass": true,
+      "modifiers_detected": [],
+      "modifiers_pass": true,
+      "extracted_caps": [],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (no_monetary_cap)",
+      "entity_bind_pass": true,
+      "gdpr_detected": true,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": 1.0,
+      "late_fee_extraction_pass": true
+    },
+    {
+      "filename": "sec_ex10_applife_consulting.txt",
+      "vendor_name": "Applife Digital Solutions Inc.",
+      "sec_form": "8-K / Exhibit 10.1",
+      "filing_date": "2023-08-11",
+      "currency": "USD",
+      "expected_cap": 5555,
+      "expected_gdpr": false,
+      "expected_late_fee": null,
+      "clause_type_expected": "stepped_schedule",
+      "clause_types_detected": [
+        "stepped_schedule"
+      ],
+      "clause_type_pass": true,
+      "modifiers_detected": [
+        "aggregate_cap",
+        "per_recipient_multiplier"
+      ],
+      "modifiers_pass": true,
+      "extracted_caps": [
+        2777,
+        5555
+      ],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (stepped_schedule)",
+      "entity_bind_pass": true,
+      "gdpr_detected": false,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": null,
+      "late_fee_extraction_pass": true
+    },
+    {
+      "filename": "sec_ex10_bellring_amendment.txt",
+      "vendor_name": "BellRing Brands, Inc.",
+      "sec_form": "10-Q / Exhibit 10.23",
+      "filing_date": "2023-08-08",
+      "currency": "USD",
+      "expected_cap": null,
+      "expected_gdpr": false,
+      "expected_late_fee": null,
+      "clause_type_expected": "no_monetary_cap",
+      "clause_types_detected": [],
+      "clause_type_pass": true,
+      "modifiers_detected": [],
+      "modifiers_pass": true,
+      "extracted_caps": [],
+      "has_cap_conflict": false,
+      "cap_extraction_pass": true,
+      "cap_extraction_note": "PASS (no_monetary_cap)",
+      "entity_bind_pass": true,
+      "gdpr_detected": false,
+      "gdpr_extraction_pass": true,
+      "late_fee_detected": null,
+      "late_fee_extraction_pass": true
+    }
+  ],
+  "live_chroma_rag": {
+    "collection": "real_contracts_validation",
+    "vector_count": 684,
+    "passed": 13,
+    "total": 13,
+    "mean_precision_at_k": 1.0,
+    "cases": [
+      {
+        "id": "sec_001",
+        "passed": true,
+        "precision_at_k": 1.0,
+        "k": 6,
+        "top_score": 0.5663,
+        "fell_back_to_llm": false,
+        "escalations": [],
+        "extracted_caps": [
+          416667
+        ],
+        "known_limitation": null,
+        "answer_preview": "FINDINGS:\n- The cited contract sets a fixed monthly installment/retainer (not an exclusive spend ceiling) of USD 416,667 for Factor Bioscience Inc. [obligation_type=fixed_installment] (source: sec_ex10_factor_bioscience."
+      },
+      {
+        "id": "sec_002",
+        "passed": true,
+        "precision_at_k": 1.0,
+        "k": 6,
+        "top_score": 0.6687,
+        "fell_back_to_llm": false,
+        "escalations": [],
+        "extracted_caps": [
+          10000
+        ],
+        "known_limitation": null,
+        "answer_preview": "FINDINGS:\n- The cited contract sets a fixed monthly installment/retainer (not an exclusive spend ceiling) of USD 10,000 for CareDx, Inc. [obligation_type=fixed_retainer] (source: sec_ex10_caredx_consulting.txt, page 9; t"
+      },
+      {
+        "id": "sec_003",
+        "passed": true,
+        "precision_at_k": 1.0,
+        "k": 7,
+        "top_score": 0.579,
+        "fell_back_to_llm": false,
+        "escalations": [],
+        "extracted_caps": [
+          12864
+        ],
+        "known_limitation": null,
+        "answer_preview": "FINDINGS:\n- The cited contract sets a fixed monthly installment/retainer (not an exclusive spend ceiling) of USD 12,864 for Great Lakes Dredge & Dock Company, LLC [obligation_type=fixed_retainer] (source: sec_ex10_great_"
+      },
+      {
+        "id": "sec_004",
+        "passed": true,
+        "precision_at_k": 1.0,
+        "k": 6,
+        "top_score": 0.5227,
+        "fell_back_to_llm": false,
+        "escalations": [],
+        "extracted_caps": [
+          500
+        ],
+        "known_limitation": null,
+        "answer_preview": "FINDINGS:\n- The cited contract sets a fixed monthly installment/retainer (not an exclusive spend ceiling) of USD 500 for Ibotta, Inc. [obligation_type=fixed_retainer] (source: sec_ex10_ibotta_consulting.txt, page 1; term"
+      },
+      {
+        "id": "sec_005",
+        "passed": true,
+        "precision_at_k": 1.0,
+        "k": 7,
+        "top_score": 0.6214,
+        "fell_back_to_llm": false,
+        "escalations": [],
+        "extracted_caps": [
+          15000
+        ],
+        "known_limitation": null,
+        "answer_preview": "FINDINGS:\n- The cited contract sets a maximum monthly billing cap of USD 15,000 for GigCapital4, Inc. [obligation_type=hard_cap] (source: sec_ex10_gigcapital4_services.txt, page 3; term: 2021-02-01 to 2022-02-01).\n- Docu"
+      },
+      {
+        "id": "sec_006",
+        "passed": true,
+        "precision_at_k": 1.0,
+        "k": 6,
+        "top_score": 0.4628,
+        "fell_back_to_llm": false,
+        "escalations": [],
+        "extracted_caps": [],
+        "known_limitation": null,
+        "answer_preview": "FINDINGS:\n- Vendor: InClin, Inc.\n- The cited contract contains GDPR/data-protection language.\nRISK_LEVEL: LOW"
+      },
+      {
+        "id": "sec_007",
+        "passed": true,
+        "precision_at_k": 1.0,
+        "k": 6,
+        "top_score": 0.5752,
+        "fell_back_to_llm": false,
+        "escalations": [],
+        "extracted_caps": [],
+        "known_limitation": null,
+        "answer_preview": "FINDINGS:\n- Vendor: Factor Bioscience Inc.\n- No GDPR/data-protection clause was found in the cited contract text.\nRISK_LEVEL: HIGH"
+      },
+      {
+        "id": "sec_008",
+        "passed": true,
+        "precision_at_k": 1.0,
+        "k": 6,
+        "top_score": 0.556,
+        "fell_back_to_llm": false,
+        "escalations": [],
+        "extracted_caps": [
+          416667
+        ],
+        "known_limitation": null,
+        "answer_preview": "FINDINGS:\n- Vendor: Factor Bioscience Inc.\n- The cited late-payment penalty is 1.5% per month, which is within the prototype's normal range.\nRISK_LEVEL: LOW"
+      },
+      {
+        "id": "sec_009",
+        "passed": true,
+        "precision_at_k": null,
+        "k": 0,
+        "top_score": null,
+        "fell_back_to_llm": false,
+        "escalations": [
+          "unrecognized_vendor_identifier"
+        ],
+        "extracted_caps": [],
+        "known_limitation": null,
+        "answer_preview": "ABSTAINED: 'Nonexistent SEC Holdings Corp' does not match an unambiguous legal vendor identifier in the indexed contract corpus. No legal conclusion was made."
+      },
+      {
+        "id": "sec_010",
+        "passed": true,
+        "precision_at_k": 1.0,
+        "k": 7,
+        "top_score": 0.5339,
+        "fell_back_to_llm": false,
+        "escalations": [],
+        "extracted_caps": [
+          2777,
+          5555
+        ],
+        "known_limitation": null,
+        "answer_preview": "FINDINGS:\n- The cited contract sets a stepped monthly rate of USD 2,777 for Applife Digital Solutions Inc. [obligation_type=stepped_schedule] (source: sec_ex10_applife_consulting.txt, page 4; active tier 2023-08-09 to 20"
+      },
+      {
+        "id": "sec_011",
+        "passed": true,
+        "precision_at_k": 1.0,
+        "k": 6,
+        "top_score": 0.5313,
+        "fell_back_to_llm": true,
+        "escalations": [],
+        "extracted_caps": [],
+        "known_limitation": null,
+        "answer_preview": "NO_DETERMINISTIC_CAP_MATCHED: Query fell through to open-ended LLM synthesis because no fixed single-tier monthly cap matched regex rules."
+      },
+      {
+        "id": "sec_012",
+        "passed": true,
+        "precision_at_k": null,
+        "k": 0,
+        "top_score": null,
+        "fell_back_to_llm": false,
+        "escalations": [
+          "unrecognized_vendor_identifier"
+        ],
+        "extracted_caps": [],
+        "known_limitation": null,
+        "answer_preview": "ABSTAINED: 'Factor Bioscience' does not match an unambiguous legal vendor identifier in the indexed contract corpus. No legal conclusion was made."
+      },
+      {
+        "id": "sec_013",
+        "passed": true,
+        "precision_at_k": 1.0,
+        "k": 6,
+        "top_score": 0.6123,
+        "fell_back_to_llm": true,
+        "escalations": [],
+        "extracted_caps": [],
+        "known_limitation": null,
+        "answer_preview": "NO_DETERMINISTIC_CAP_MATCHED: Query fell through to open-ended LLM synthesis because no fixed single-tier monthly cap matched regex rules."
+      }
+    ]
+  },
+  "sec_cross_domain_graph": {
+    "database": "real_contracts_ledger.db",
+    "collection": "real_contracts_validation",
+    "passed": 5,
+    "total": 5,
+    "cases": [
+      {
+        "id": "sec_x01",
+        "vendor": "Factor Bioscience Inc.",
+        "passed": true,
+        "severity": "CRITICAL",
+        "breach_months": 2,
+        "cited_sources": 6,
+        "sql_queries": 1,
+        "llm_calls": 0
+      },
+      {
+        "id": "sec_x02",
+        "vendor": "CareDx, Inc.",
+        "passed": true,
+        "severity": "HIGH",
+        "breach_months": 1,
+        "cited_sources": 6,
+        "sql_queries": 2,
+        "llm_calls": 0
+      },
+      {
+        "id": "sec_x03",
+        "vendor": "Ibotta, Inc.",
+        "passed": true,
+        "severity": "LOW",
+        "breach_months": 0,
+        "cited_sources": 7,
+        "sql_queries": 2,
+        "llm_calls": 0
+      },
+      {
+        "id": "sec_x04",
+        "vendor": "GigCapital4, Inc.",
+        "passed": true,
+        "severity": "CRITICAL",
+        "breach_months": 1,
+        "cited_sources": 7,
+        "sql_queries": 1,
+        "llm_calls": 0
+      },
+      {
+        "id": "sec_x05",
+        "vendor": "Applife Digital Solutions Inc.",
+        "passed": true,
+        "severity": "HIGH",
+        "breach_months": 1,
+        "cited_sources": 7,
+        "sql_queries": 1,
+        "llm_calls": 0
+      }
+    ]
+  }
+}
