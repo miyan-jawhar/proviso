@@ -21,7 +21,7 @@ from sqlalchemy.pool import NullPool
 from app.agents.graph import _build_vectorstore
 from app.agents.legal_agent import invalidate_vendor_inventory_cache
 from app.config import get_settings
-from app.core.auth import get_current_user
+from app.core.auth import require_admin
 from app.core.contract_parser import extract_contract_dates, summarize_contract_preview
 from app.core.entity_matching import vendor_name_profile
 from app.core.persistence import bump_inventory_version_sync
@@ -390,34 +390,50 @@ def _upload_invoices_sync(parsed_rows: list[dict[str, Any]]) -> InvoiceUploadRes
                     conn.execute(text("SELECT COALESCE(MAX(invoice_id), 0) + 1 FROM invoices")).scalar() or 1
                 )
                 vendor_ids: dict[str, int] = {}
-                insert_payload: list[dict[str, Any]] = []
-                line_item_payload: list[dict[str, Any]] = []
-                for item in parsed_rows:
+                grouped_rows: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+                for idx, item in enumerate(parsed_rows):
                     vname = item["vendor_name"]
                     if vname not in vendor_ids:
                         vid, canonical_name = _get_or_create_vendor(conn, vname)
                         vendor_ids[vname] = vid
                         vendors_touched.add(canonical_name)
-                    inv_dt = item["invoice_date"]
+                    inv_ref = (item.get("invoice_ref") or "").strip()
+                    inv_date_iso = item["invoice_date"].isoformat()
+                    group_key: tuple[Any, ...] = (
+                        ("ref", vname, inv_date_iso, inv_ref)
+                        if inv_ref
+                        else ("row", idx, vname, inv_date_iso)
+                    )
+                    grouped_rows.setdefault(group_key, []).append(item)
+
+                insert_payload: list[dict[str, Any]] = []
+                line_item_payload: list[dict[str, Any]] = []
+                for group in grouped_rows.values():
+                    first = group[0]
+                    vid = vendor_ids[first["vendor_name"]]
+                    inv_dt = first["invoice_date"]
                     dt_val = inv_dt.isoformat() if is_sqlite else inv_dt
+                    total_amount = round(sum(float(r["amount_due"]) for r in group), 2)
                     insert_payload.append({
                         "invoice_id": next_inv_id,
-                        "vendor_id": vendor_ids[vname],
+                        "vendor_id": vid,
                         "invoice_date": dt_val,
-                        "amount_due": item["amount_due"],
-                        "payment_status": item["payment_status"],
+                        "amount_due": total_amount,
+                        "payment_status": first["payment_status"],
                     })
-                    if item.get("category"):
-                        line_item_payload.append({
-                            "invoice_id": next_inv_id,
-                            "vendor_id": vendor_ids[vname],
-                            "invoice_date": dt_val,
-                            "category": item["category"],
-                            "quantity": item["quantity"],
-                            "unit_rate": item["unit_rate"],
-                            "amount": item["amount_due"],
-                            "recipient_name": item.get("recipient_name") or None,
-                        })
+                    has_line_cats = any(r.get("category") for r in group)
+                    if has_line_cats:
+                        for item in group:
+                            line_item_payload.append({
+                                "invoice_id": next_inv_id,
+                                "vendor_id": vid,
+                                "invoice_date": dt_val,
+                                "category": item.get("category") or "FIXED_FEE",
+                                "quantity": item["quantity"],
+                                "unit_rate": item["unit_rate"],
+                                "amount": item["amount_due"],
+                                "recipient_name": item.get("recipient_name") or None,
+                            })
                     next_inv_id += 1
                 conn.execute(
                     text("""
@@ -443,7 +459,8 @@ def _upload_invoices_sync(parsed_rows: list[dict[str, Any]]) -> InvoiceUploadRes
             engine.dispose()
 
     return InvoiceUploadResponse(
-        inserted_invoices=len(parsed_rows),
+        inserted_invoices=len(insert_payload),
+        inserted_line_items=len(line_item_payload),
         vendors_updated=sorted(vendors_touched),
     )
 
@@ -457,7 +474,7 @@ async def ingest_contract(
     currency: str = Form(default="USD"),
     effective_date: str | None = Form(default=None),
     expiry_date: str | None = Form(default=None),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_admin),
 ):
     """Extract, parse, embed, and index an uploaded PDF or TXT contract off the ASGI loop."""
     filename = Path(file.filename or "uploaded_contract.txt").name
@@ -493,7 +510,7 @@ async def upload_invoices(
     request: Request,
     file: UploadFile = File(...),
     default_vendor_name: str | None = Form(default=None),
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_admin),
 ):
     """Validate and insert uploaded invoice CSV rows into the SQL ledger off the loop."""
     raw = await file.read()
@@ -536,6 +553,7 @@ async def upload_invoices(
             "invoice_date": inv_date,
             "amount_due": amount,
             "payment_status": status_val,
+            "invoice_ref": (row.get("invoice_ref") or row.get("invoice_number") or "").strip(),
             "category": category,
             "quantity": qty,
             "unit_rate": unit_rate,

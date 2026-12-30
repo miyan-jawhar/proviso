@@ -53,7 +53,7 @@ async def _issue_and_persist_tokens(db: AsyncSession, username: str, role: str, 
         },
     )
     await db.commit()
-    return TokenResponse(access_token=access, refresh_token=refresh)
+    return TokenResponse(access_token=access, refresh_token=refresh, role=role)
 
 
 @router.post("/register", response_model=TokenResponse, status_code=201)

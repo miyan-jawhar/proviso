@@ -89,3 +89,13 @@ async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
             detail="Invalid credentials",
         )
     return {"username": username, "role": payload.get("role", "analyst")}
+
+
+async def require_admin(current_user: dict = Depends(get_current_user)) -> dict:
+    """FastAPI dependency: require an administrator role for global mutations."""
+    if current_user.get("role") != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator role required for this operation.",
+        )
+    return current_user

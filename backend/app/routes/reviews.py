@@ -11,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.legal_agent import invalidate_vendor_inventory_cache
-from app.core.auth import get_current_user
+from app.core.auth import get_current_user, require_admin
 from app.core.database import get_db
 from app.core.persistence import bump_inventory_version_async, normalize_alias_key
 from app.routes.query import execute_and_log_query
@@ -86,7 +86,7 @@ async def list_vendor_aliases(
 async def approve_alias_and_resolve(
     review_id: int,
     body: ApproveAliasRequest,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
     """Approve an alias mapping for a queued escalation, bump inventory cache, and optionally re-run the audit."""
@@ -223,10 +223,18 @@ async def dismiss_review(
 ):
     """Mark an open review queue escalation as dismissed with an audit note."""
     existing = (
-        await db.execute(text("SELECT review_id FROM review_queue WHERE review_id = :rid"), {"rid": review_id})
-    ).first()
+        await db.execute(
+            text("SELECT review_id, username FROM review_queue WHERE review_id = :rid"),
+            {"rid": review_id},
+        )
+    ).mappings().first()
     if existing is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Review item not found.")
+    if current_user.get("role") != "admin" and existing["username"] != current_user["username"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not permitted to dismiss another user's review escalation.",
+        )
 
     now_iso = datetime.now(timezone.utc).isoformat()
     await db.execute(

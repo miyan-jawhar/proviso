@@ -20,6 +20,7 @@ class TokenResponse(BaseModel):
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
+    role: str = "analyst"
 
 class TokenRefresh(BaseModel):
     refresh_token: str
@@ -125,6 +126,7 @@ class ContractIngestResponse(BaseModel):
 
 class InvoiceUploadResponse(BaseModel):
     inserted_invoices: int
+    inserted_line_items: int = 0
     vendors_updated: list[str] = []
 
 

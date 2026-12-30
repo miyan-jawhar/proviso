@@ -314,16 +314,23 @@ async def cost_overview(
             vendors_rows = conn.execute(
                 text("SELECT vendor_id, vendor_name FROM vendors ORDER BY vendor_id")
             ).mappings().all()
+            vendor_currency: dict[int, str] = {}
+            for vrow in vendors_rows:
+                vid = int(vrow["vendor_id"])
+                vname = str(vrow["vendor_name"])
+                meta = _merge_vendor_contract_meta(vid, vname, sql_terms, file_contracts)
+                vendor_currency[vid] = str(meta.get("currency") or "INR")
 
             status_rows = conn.execute(text("""
-                SELECT payment_status, COALESCE(SUM(amount_due), 0) AS total_amount
-                FROM invoices GROUP BY payment_status
+                SELECT i.vendor_id, i.payment_status, COALESCE(SUM(i.amount_due), 0) AS total_amount
+                FROM invoices AS i
+                GROUP BY i.vendor_id, i.payment_status
             """)).mappings().all()
 
             monthly_rows = conn.execute(text(f"""
-                SELECT {month_expr} AS month, i.payment_status, SUM(i.amount_due) AS amount_due
+                SELECT {month_expr} AS month, i.vendor_id, i.payment_status, SUM(i.amount_due) AS amount_due
                 FROM invoices AS i
-                GROUP BY {month_expr}, i.payment_status
+                GROUP BY {month_expr}, i.vendor_id, i.payment_status
                 ORDER BY month
             """)).mappings().all()
 
@@ -433,10 +440,10 @@ async def cost_overview(
                     })
 
             dup_rows = conn.execute(text("""
-                SELECT v.vendor_name, i.invoice_date, i.amount_due, COUNT(*) AS occurrences
+                SELECT v.vendor_id, v.vendor_name, i.invoice_date, i.amount_due, COUNT(*) AS occurrences
                 FROM invoices AS i
                 JOIN vendors AS v ON v.vendor_id = i.vendor_id
-                GROUP BY v.vendor_name, i.invoice_date, i.amount_due
+                GROUP BY v.vendor_id, v.vendor_name, i.invoice_date, i.amount_due
                 HAVING COUNT(*) > 1
                 ORDER BY occurrences DESC, i.invoice_date DESC
             """)).mappings().all()
@@ -453,8 +460,54 @@ async def cost_overview(
     finally:
         engine.dispose()
 
-    status_totals = {str(r["payment_status"]): round(float(r["total_amount"] or 0), 2) for r in status_rows}
-    total_spend = round(sum(status_totals.values()), 2)
+    # Aggregate financial KPIs and time-series strictly per currency (never sum INR + USD).
+    status_by_curr: dict[str, dict[str, float]] = {}
+    for r in status_rows:
+        curr = vendor_currency.get(int(r["vendor_id"]), "INR")
+        st_key = str(r["payment_status"])
+        bucket = status_by_curr.setdefault(curr, {})
+        bucket[st_key] = bucket.get(st_key, 0.0) + float(r["total_amount"] or 0.0)
+
+    totals_by_currency: dict[str, dict[str, float]] = {}
+    for curr, st_map in sorted(status_by_curr.items()):
+        paid_v = round(st_map.get("PAID", 0.0), 2)
+        overdue_v = round(st_map.get("OVERDUE", 0.0), 2)
+        pending_v = round(st_map.get("PENDING", 0.0), 2)
+        total_v = round(sum(st_map.values()), 2)
+        totals_by_currency[curr] = {
+            "total_invoiced": total_v,
+            "paid": paid_v,
+            "overdue": overdue_v,
+            "pending": pending_v,
+        }
+
+    monthly_agg: dict[str, dict[tuple[str, str], float]] = {}
+    for r in monthly_rows:
+        curr = vendor_currency.get(int(r["vendor_id"]), "INR")
+        key = (str(r["month"]), str(r["payment_status"]))
+        c_map = monthly_agg.setdefault(curr, {})
+        c_map[key] = c_map.get(key, 0.0) + float(r["amount_due"] or 0.0)
+
+    monthly_status_series_by_currency: dict[str, list[dict[str, Any]]] = {
+        curr: [
+            {
+                "month": m,
+                "payment_status": st,
+                "currency": curr,
+                "amount_due": round(amt, 2),
+            }
+            for (m, st), amt in sorted(c_map.items())
+        ]
+        for curr, c_map in sorted(monthly_agg.items())
+    }
+
+    currencies = sorted(totals_by_currency.keys())
+    primary_currency = "INR" if "INR" in totals_by_currency else (currencies[0] if currencies else "INR")
+    is_mixed_currency = len(currencies) > 1
+    primary_totals = totals_by_currency.get(
+        primary_currency,
+        {"total_invoiced": 0.0, "paid": 0.0, "overdue": 0.0, "pending": 0.0},
+    )
 
     avg_by_vendor: dict[int, float] = {}
     vendor_totals: dict[int, float] = {}
@@ -468,20 +521,13 @@ async def cost_overview(
             avg_by_vendor[vid] = round(tot / vendor_counts[vid], 2)
 
     return {
-        "totals": {
-            "total_invoiced": total_spend,
-            "paid": status_totals.get("PAID", 0.0),
-            "overdue": status_totals.get("OVERDUE", 0.0),
-            "pending": status_totals.get("PENDING", 0.0),
-        },
-        "monthly_status_series": [
-            {
-                "month": r["month"],
-                "payment_status": r["payment_status"],
-                "amount_due": round(float(r["amount_due"] or 0), 2),
-            }
-            for r in monthly_rows
-        ],
+        "totals": primary_totals,
+        "totals_currency": primary_currency,
+        "is_mixed_currency": is_mixed_currency,
+        "currencies": currencies,
+        "totals_by_currency": totals_by_currency,
+        "monthly_status_series": monthly_status_series_by_currency.get(primary_currency, []),
+        "monthly_status_series_by_currency": monthly_status_series_by_currency,
         "monthly_vendor_records": monthly_records,
         "average_invoice_by_vendor": avg_by_vendor,
         "reconciliation_summary": {
@@ -491,7 +537,9 @@ async def cost_overview(
         },
         "duplicate_payments": [
             {
+                "vendor_id": int(r["vendor_id"]),
                 "vendor_name": r["vendor_name"],
+                "currency": vendor_currency.get(int(r["vendor_id"]), "INR"),
                 "invoice_date": str(r["invoice_date"])[:10],
                 "amount_due": float(r["amount_due"]),
                 "occurrences": int(r["occurrences"]),
@@ -502,6 +550,7 @@ async def cost_overview(
             {
                 "vendor_id": int(r["vendor_id"]),
                 "vendor_name": r["vendor_name"],
+                "currency": vendor_currency.get(int(r["vendor_id"]), "INR"),
                 "invoice_date": str(r["invoice_date"])[:10],
                 "amount_due": float(r["amount_due"]),
                 "payment_status": r["payment_status"],

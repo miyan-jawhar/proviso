@@ -227,7 +227,33 @@ class SecurityAndAnalyticsAPITests(unittest.TestCase):
 
         with TestClient(app) as client:
             reg = client.post("/auth/register", json={"username": "ingester", "password": "secure-password"})
-            headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+            analyst_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+            with patch("app.routes.ingest._get_vectorstore", return_value=mem_store):
+                forbidden_ing = client.post(
+                    "/contracts/ingest",
+                    files={"file": ("uploaded_cloud.txt", contract_bytes)},
+                    data={"vendor_name": "Uploaded Cloud Corp", "currency": "USD"},
+                    headers=analyst_headers,
+                )
+            self.assertEqual(forbidden_ing.status_code, 403)
+            forbidden_inv = client.post(
+                "/invoices/upload",
+                files={"file": ("inv.csv", csv_bytes)},
+                headers=analyst_headers,
+            )
+            self.assertEqual(forbidden_inv.status_code, 403)
+
+            # Promote ingester to admin and obtain a fresh admin access token via /auth/login
+            eng = create_engine(f"sqlite:///{self.db_path.as_posix()}")
+            with eng.begin() as conn:
+                from sqlalchemy import text as sql_text
+                conn.execute(sql_text("UPDATE users SET role = 'admin' WHERE username = 'ingester'"))
+            eng.dispose()
+            admin_login = client.post("/auth/login", json={"username": "ingester", "password": "secure-password"})
+            self.assertEqual(admin_login.status_code, 200)
+            self.assertEqual(admin_login.json().get("role"), "admin")
+            headers = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
+
             with patch("app.routes.ingest._get_vectorstore", return_value=mem_store):
                 ing = client.post(
                     "/contracts/ingest",
@@ -274,8 +300,14 @@ class SecurityAndAnalyticsAPITests(unittest.TestCase):
 
             overview_resp = client.get("/analytics/cost-overview", headers=headers)
             self.assertEqual(overview_resp.status_code, 200)
+            ov = overview_resp.json()
+            self.assertTrue(ov["is_mixed_currency"])
+            self.assertEqual(ov["totals_by_currency"]["INR"]["total_invoiced"], 4000.0)
+            self.assertEqual(ov["totals_by_currency"]["USD"]["total_invoiced"], 26000.0)
+            # Legacy top-level totals never silently sum INR + USD together
+            self.assertEqual(ov["totals"]["total_invoiced"], 4000.0)
             uploaded_months = [
-                r for r in overview_resp.json()["monthly_vendor_records"]
+                r for r in ov["monthly_vendor_records"]
                 if r["vendor_name"] == "Uploaded Cloud Corp"
             ]
             self.assertEqual(len(uploaded_months), 1)
@@ -438,13 +470,35 @@ class SecurityAndAnalyticsAPITests(unittest.TestCase):
 
         mem_store = _MemoryStore()
         with TestClient(app) as client:
-            reg = client.post("/auth/register", json={
-                "username": "hitl_auditor",
+            reg_analyst = client.post("/auth/register", json={
+                "username": "hitl_analyst",
                 "password": "password123",
-                "full_name": "HITL Auditor",
+                "full_name": "HITL Analyst",
             })
-            self.assertEqual(reg.status_code, 201)
-            headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+            self.assertEqual(reg_analyst.status_code, 201)
+            analyst_headers = {"Authorization": f"Bearer {reg_analyst.json()['access_token']}"}
+
+            reg_other = client.post("/auth/register", json={
+                "username": "other_analyst",
+                "password": "password123",
+                "full_name": "Other Analyst",
+            })
+            self.assertEqual(reg_other.status_code, 201)
+            other_headers = {"Authorization": f"Bearer {reg_other.json()['access_token']}"}
+
+            reg_admin = client.post("/auth/register", json={
+                "username": "hitl_admin",
+                "password": "password123",
+                "full_name": "HITL Admin",
+            })
+            self.assertEqual(reg_admin.status_code, 201)
+            eng = create_engine(f"sqlite:///{self.db_path.as_posix()}")
+            with eng.begin() as conn:
+                from sqlalchemy import text as sql_text
+                conn.execute(sql_text("UPDATE users SET role = 'admin' WHERE username = 'hitl_admin'"))
+            eng.dispose()
+            admin_tok = client.post("/auth/login", json={"username": "hitl_admin", "password": "password123"}).json()["access_token"]
+            headers = {"Authorization": f"Bearer {admin_tok}"}
             settings = get_settings()
 
             with patch("app.routes.ingest._get_vectorstore", return_value=mem_store):
@@ -488,11 +542,11 @@ class SecurityAndAnalyticsAPITests(unittest.TestCase):
                     self.assertEqual(ing.status_code, 200, ing.text)
                     canon_vid = ing.json()["vendor_id"]
 
-                    # Upload multi-line CSV: 2025-02 has authorized retainer + OT (no breach); 2025-03 has unapproved overage
+                    # Multi-line CSV grouped under one invoice_ref creates 1 invoice row + 2 line items
                     csv_bytes = (
-                        "vendor_name,invoice_date,amount_due,payment_status,category,quantity,unit_rate\n"
-                        "Alpha Cloud Holdings Inc.,2025-02-10,10000.00,PAID,RETAINER,1,10000\n"
-                        "Alpha Cloud Holdings Inc.,2025-02-15,2500.00,PAID,OVERTIME_HOURS,10,250\n"
+                        "vendor_name,invoice_ref,invoice_date,amount_due,payment_status,category,quantity,unit_rate\n"
+                        "Alpha Cloud Holdings Inc.,INV-AC-202502,2025-02-10,10000.00,PAID,RETAINER,1,10000\n"
+                        "Alpha Cloud Holdings Inc.,INV-AC-202502,2025-02-10,2500.00,PAID,OVERTIME_HOURS,10,250\n"
                     ).encode("utf-8")
                     up = client.post(
                         "/invoices/upload",
@@ -500,6 +554,8 @@ class SecurityAndAnalyticsAPITests(unittest.TestCase):
                         headers=headers,
                     )
                     self.assertEqual(up.status_code, 200, up.text)
+                    self.assertEqual(up.json()["inserted_invoices"], 1)
+                    self.assertEqual(up.json()["inserted_line_items"], 2)
 
                     # Check /analytics/cost-overview eliminates the naive flat retainer false positive cleanly
                     cov = client.get("/analytics/cost-overview", headers=headers)
@@ -507,11 +563,11 @@ class SecurityAndAnalyticsAPITests(unittest.TestCase):
                     summary = cov.json()["reconciliation_summary"]
                     self.assertGreaterEqual(summary["false_positives_eliminated"], 1)
 
-                    # Query with unapproved shorthand "Alpha Cloud" -> escalates & creates OPEN review queue entry
+                    # Analyst queries unapproved shorthand "Alpha Cloud" -> escalates & creates OPEN review queue entry
                     q1 = client.post(
                         "/query",
                         json={"query": "Are we overpaying Alpha Cloud based on their contract terms?"},
-                        headers=headers,
+                        headers=analyst_headers,
                     )
                     self.assertEqual(q1.status_code, 200, q1.text)
                     self.assertEqual(q1.json()["review_escalations"][0]["reason_code"], "unrecognized_vendor_identifier")
@@ -523,7 +579,27 @@ class SecurityAndAnalyticsAPITests(unittest.TestCase):
                     review_id = open_items[0]["review_id"]
                     self.assertEqual(open_items[0]["candidate_identifier"], "Alpha Cloud")
 
-                    # Approve alias & trigger one-click re-audit
+                    # Analyst MUST be blocked (403) from approving global alias; unrelated user blocked (403) from dismissing
+                    forbidden_approve = client.post(
+                        f"/reviews/{review_id}/approve-alias",
+                        json={
+                            "alias_name": "Alpha Cloud",
+                            "canonical_vendor_id": canon_vid,
+                            "evidence_note": "Unauthorized analyst approval attempt",
+                            "rerun_query": True,
+                        },
+                        headers=analyst_headers,
+                    )
+                    self.assertEqual(forbidden_approve.status_code, 403)
+
+                    forbidden_dismiss = client.post(
+                        f"/reviews/{review_id}/dismiss",
+                        json={"resolution_note": "Cross-user dismiss attempt"},
+                        headers=other_headers,
+                    )
+                    self.assertEqual(forbidden_dismiss.status_code, 403)
+
+                    # Admin approves alias & triggers one-click re-audit
                     app_res = client.post(
                         f"/reviews/{review_id}/approve-alias",
                         json={
