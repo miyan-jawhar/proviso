@@ -61,6 +61,7 @@ def _build_llm(settings=None):
             api_key=settings.gemini_api_key,
             temperature=0,
             max_retries=0,
+            timeout=45,
         )
         fallback_model = getattr(settings, "gemini_fallback_model", "")
         if fallback_model and fallback_model != settings.gemini_model:
@@ -69,6 +70,7 @@ def _build_llm(settings=None):
                 api_key=settings.gemini_api_key,
                 temperature=0,
                 max_retries=0,
+                timeout=45,
             )
             return GeminiFailoverLLM(primary, fallback)
         return primary

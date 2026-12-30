@@ -46,7 +46,10 @@ from app.core.entity_matching import (
 from app.core.entity_matching import (
     vendor_name_profile as _vendor_name_profile,
 )
-from app.core.grounded_extractor import extract_span_grounded_clause
+from app.core.grounded_extractor import (
+    extract_span_grounded_clause,
+    select_compensation_excerpts,
+)
 
 # Re-export aliases preserved for callers and unit tests
 _extract_cap_amount = extract_cap_amount
@@ -229,13 +232,25 @@ def create_legal_node(
                 f"{doc.page_content}\n"
             )
 
+        full_vendor_text = _vendor_contract_text(vectorstore, matched_vendor) if matched_vendor else ""
         contract_cap_terms = _extract_contract_cap_terms(scored_results)
         if _is_monthly_cap_question(query) and not contract_cap_terms and llm is not None:
+            fallback_excerpts = (
+                select_compensation_excerpts(full_vendor_text)
+                if full_vendor_text
+                else []
+            )
+            fallback_contexts = list(dict.fromkeys([*context_texts, *fallback_excerpts]))
+            fallback_raw = [
+                *(doc.page_content for doc, _ in scored_results),
+                *fallback_excerpts,
+                *([full_vendor_text] if full_vendor_text else []),
+            ]
             grounded_res = extract_span_grounded_clause(
                 llm,
                 matched_vendor or "Unknown",
-                context_texts,
-                [doc.page_content for doc, _ in scored_results],
+                fallback_contexts,
+                fallback_raw,
             )
             if grounded_res["status"] == "ungrounded":
                 return _abstain_response(
@@ -258,7 +273,6 @@ def create_legal_node(
                     for term in grounded_res["terms"]
                 ]
 
-        full_vendor_text = _vendor_contract_text(vectorstore, matched_vendor) if matched_vendor else ""
         if matched_vendor and contract_cap_terms:
             modifiers = extract_contract_modifiers(full_vendor_text) if full_vendor_text else {}
             full_eff, full_exp = (

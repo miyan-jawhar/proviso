@@ -565,3 +565,62 @@ class CrossDomainPipelineTests(unittest.TestCase):
         )
         self.assertEqual(app_res["reconciled_breach_months"], 0)
         self.assertEqual(app_res["false_positives_eliminated"], 1)
+
+        # 4. Overtime threshold enforcement: billing OVERTIME_HOURS when base hours < 48h threshold rejects overtime
+        shortfall_res = reconcile_contract_ledger(
+            gl_contract,
+            invoices=[{"invoice_id": 30, "invoice_date": "2023-07-15", "amount_due": 10720.0}],
+            line_items=[
+                {"invoice_id": 30, "invoice_date": "2023-07-15", "category": "RETAINER", "quantity": 30, "unit_rate": 268, "amount": 8040},
+                {"invoice_id": 30, "invoice_date": "2023-07-15", "category": "OVERTIME_HOURS", "quantity": 10, "unit_rate": 268, "amount": 2680},
+            ],
+        )
+        self.assertTrue(shortfall_res["monthly_records"][0]["is_breach"])
+        self.assertEqual(shortfall_res["monthly_records"][0]["reconciled_excess"], 2680.0)
+
+    def test_grounded_extractor_handles_stepped_tiers_and_rejects_non_monthly_rates(self):
+        from app.core.grounded_extractor import (
+            extract_span_grounded_clause,
+            select_compensation_excerpts,
+        )
+
+        stepped_text = (
+            "Term: 2024-01-01 to 2024-12-31.\n"
+            "Consultant receives $22,500 per month for Months 1-4 and $10,000 per month for Months 5-6.\n"
+            "Rates above 40 hours per week require pre-approval."
+        )
+        excerpts = select_compensation_excerpts(stepped_text)
+        self.assertGreaterEqual(len(excerpts), 1)
+
+        class _SteppedGroundedLLM:
+            def invoke(self, _msgs):
+                return SimpleNamespace(content=json.dumps({
+                    "found": True,
+                    "obligation_type": "stepped_schedule",
+                    "currency": "USD",
+                    "effective_date": "2024-01-01",
+                    "expiry_date": "2024-12-31",
+                    "tiers": [
+                        {"amount": 22500, "currency": "USD", "exact_quote": "$22,500 per month for Months 1-4"},
+                        {"amount": 10000, "currency": "USD", "exact_quote": "$10,000 per month for Months 5-6"},
+                    ],
+                }))
+
+        ok_res = extract_span_grounded_clause(_SteppedGroundedLLM(), "Tiered Co", excerpts, [stepped_text])
+        self.assertEqual(ok_res["status"], "verified")
+        self.assertEqual([t["monthly_cap_amount"] for t in ok_res["terms"]], [22500, 10000])
+
+        hourly_text = "Consultant shall be compensated at $400 per hour, capped at 19 hours per week."
+
+        class _HourlyFalsePositiveLLM:
+            def invoke(self, _msgs):
+                return SimpleNamespace(content=json.dumps({
+                    "found": True,
+                    "obligation_type": "hard_cap",
+                    "amount": 400,
+                    "currency": "USD",
+                    "exact_quote": "$400 per hour",
+                }))
+
+        rej_res = extract_span_grounded_clause(_HourlyFalsePositiveLLM(), "Hourly Co", [hourly_text], [hourly_text])
+        self.assertEqual(rej_res["status"], "ungrounded")

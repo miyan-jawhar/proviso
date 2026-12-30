@@ -8,7 +8,9 @@ Features: SQL guardrails, self-correction loop, query logging for XAI.
 
 import ast
 import json
+import logging
 import re
+from datetime import date
 
 from langchain_community.utilities import SQLDatabase
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -23,6 +25,8 @@ from app.core.entity_matching import is_monthly_cap_question as _is_monthly_cap_
 from app.core.entity_matching import vendor_name_profile as _vendor_name_profile
 from app.core.obligation_engine import reconcile_contract_ledger
 from app.core.security import SQLValidationError, validate_sql_query
+
+logger = logging.getLogger("proviso.finance_agent")
 
 # Blocked SQL keywords (case-insensitive)
 BLOCKED_KEYWORDS = re.compile(
@@ -373,8 +377,25 @@ def _run_line_item_reconciliation(engine, dialect: str, cap_term: dict) -> tuple
     )
     try:
         validate_sql_query(line_sql, dialect=dialect)
+        is_sqlite = dialect == "sqlite"
+        eff_param = str(eff)[:10] if is_sqlite else date.fromisoformat(str(eff)[:10])
+        exp_param = str(exp)[:10] if is_sqlite else date.fromisoformat(str(exp)[:10])
         with engine.connect() as conn:
-            line_rows = [dict(r) for r in conn.execute(text(line_sql)).mappings().all()]
+            line_rows = [
+                dict(r)
+                for r in conn.execute(
+                    text("""
+                        SELECT li.invoice_id, li.vendor_id, li.invoice_date, li.category,
+                               li.quantity, li.unit_rate, li.amount, li.recipient_name
+                        FROM invoice_line_items AS li
+                        JOIN vendors AS v ON v.vendor_id = li.vendor_id
+                        WHERE v.vendor_name = :vname
+                          AND li.invoice_date BETWEEN :eff AND :exp
+                        ORDER BY li.invoice_date, li.line_id
+                    """),
+                    {"vname": vendor_name, "eff": eff_param, "exp": exp_param},
+                ).mappings().all()
+            ]
             if not line_rows:
                 return None
             inv_rows = [
@@ -388,10 +409,11 @@ def _run_line_item_reconciliation(engine, dialect: str, cap_term: dict) -> tuple
                           AND i.invoice_date BETWEEN :eff AND :exp
                         ORDER BY i.invoice_date, i.invoice_id
                     """),
-                    {"vname": vendor_name, "eff": eff, "exp": exp},
+                    {"vname": vendor_name, "eff": eff_param, "exp": exp_param},
                 ).mappings().all()
             ]
-    except Exception:
+    except Exception as exc:
+        logger.warning("Line-item reconciliation skipped for '%s': %s", vendor_name, exc)
         return None
 
     contract_spec = {

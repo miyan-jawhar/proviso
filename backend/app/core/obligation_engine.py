@@ -94,6 +94,7 @@ def reconcile_contract_ledger(
             "unit_rate": float(rate_raw) if isinstance(rate_raw, (int, float, str)) and str(rate_raw) else 0.0,
             "amount": float(item.get("amount") or 0.0),
             "recipient_name": str(item.get("recipient_name") or "").strip(),
+            "base_hours": float(item["base_hours"]) if item.get("base_hours") is not None else None,
         })
 
     month_totals: dict[str, float] = defaultdict(float)
@@ -175,19 +176,43 @@ def reconcile_contract_ledger(
                     ot_excess = round(ot_billed, 2)
                     notes.append("Overtime billed without contract overtime rate clause")
                 else:
-                    for it in ot_items:
-                        qty = it["quantity"]
-                        rate = it["unit_rate"] or (it["amount"] / qty if qty > 0 else 0.0)
-                        if rate <= ot_rate + 0.01:
-                            authorized_ot += it["amount"]
-                        else:
-                            authorized_ot += qty * ot_rate
-                            ot_excess += max(it["amount"] - qty * ot_rate, 0.0)
-                    authorized_ot = round(authorized_ot, 2)
-                    ot_excess = round(ot_excess, 2)
-                    notes.append(
-                        f"Authorized overtime: {authorized_ot:,.2f} at <= {ot_rate:,.2f}/hr (over {int(ot_threshold)}h threshold)"
-                    )
+                    # Enforce overtime_hours_threshold when base hours or base retainer fail threshold
+                    explicit_hours = [it["base_hours"] for it in month_items if it.get("base_hours") is not None]
+                    base_items = [it for it in month_items if it["category"] in _BASE_CATEGORIES]
+                    hourly_base_items = [
+                        it for it in base_items
+                        if it["quantity"] > 1.0 and (tier_cap <= 0 or it["unit_rate"] < tier_cap * 0.5)
+                    ]
+                    threshold_shortfall = False
+                    if ot_threshold > 0:
+                        if explicit_hours:
+                            total_base_hrs = sum(float(h) for h in explicit_hours)
+                            threshold_shortfall = total_base_hrs < ot_threshold - 0.01
+                        elif hourly_base_items:
+                            total_base_hrs = sum(float(it["quantity"]) for it in hourly_base_items)
+                            threshold_shortfall = total_base_hrs < ot_threshold - 0.01
+                        elif tier_cap > 0 and base_amt + 0.01 < tier_cap:
+                            threshold_shortfall = True
+
+                    if threshold_shortfall:
+                        ot_excess = round(ot_billed, 2)
+                        notes.append(
+                            f"Overtime rejected: base hours/retainer below required {int(ot_threshold)}h threshold"
+                        )
+                    else:
+                        for it in ot_items:
+                            qty = it["quantity"]
+                            rate = it["unit_rate"] or (it["amount"] / qty if qty > 0 else 0.0)
+                            if rate <= ot_rate + 0.01:
+                                authorized_ot += it["amount"]
+                            else:
+                                authorized_ot += qty * ot_rate
+                                ot_excess += max(it["amount"] - qty * ot_rate, 0.0)
+                        authorized_ot = round(authorized_ot, 2)
+                        ot_excess = round(ot_excess, 2)
+                        notes.append(
+                            f"Authorized overtime: {authorized_ot:,.2f} at <= {ot_rate:,.2f}/hr (over {int(ot_threshold)}h threshold)"
+                        )
 
             # 3. Reimbursable Expenses
             authorized_exp = 0.0
