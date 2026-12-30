@@ -45,29 +45,49 @@ if not overview:
     st.warning("Cost overview could not be loaded from the backend API.")
     st.stop()
 
-totals = overview.get("totals", {})
-total_spend = float(totals.get("total_invoiced", 0.0))
-paid_total = float(totals.get("paid", 0.0))
-overdue_total = float(totals.get("overdue", 0.0))
-pending_total = float(totals.get("pending", 0.0))
+monthly_vendor_raw = overview.get("monthly_vendor_records", [])
+totals_by_currency = overview.get("totals_by_currency") or {}
+available_currencies = (
+    sorted(totals_by_currency.keys())
+    if totals_by_currency
+    else sorted({str(r.get("currency") or "INR") for r in monthly_vendor_raw}) or ["INR"]
+)
+default_currency = str(overview.get("totals_currency") or available_currencies[0])
+
+if len(available_currencies) > 1:
+    st.info(
+        f"Multiple ledger currencies detected ({', '.join(available_currencies)}). "
+        "Totals and charts are scoped per currency without unscaled cross-currency addition."
+    )
+    selected_currency = st.selectbox(
+        "Currency Scope",
+        available_currencies,
+        index=available_currencies.index(default_currency) if default_currency in available_currencies else 0,
+        key="cost_currency_scope",
+    )
+else:
+    selected_currency = available_currencies[0]
+
+scoped_totals = totals_by_currency.get(selected_currency, overview.get("totals", {}))
+total_spend = float(scoped_totals.get("total_invoiced", 0.0))
+paid_total = float(scoped_totals.get("paid", 0.0))
+overdue_total = float(scoped_totals.get("overdue", 0.0))
+pending_total = float(scoped_totals.get("pending", 0.0))
 recon_summary = overview.get("reconciliation_summary", {})
 fp_eliminated_total = int(recon_summary.get("false_positives_eliminated") or 0)
 
-monthly_vendor_raw = overview.get("monthly_vendor_records", [])
-distinct_currencies = sorted({str(r.get("currency") or "INR") for r in monthly_vendor_raw}) if monthly_vendor_raw else ["INR"]
-single_currency = distinct_currencies[0] if len(distinct_currencies) == 1 else "MIXED"
-unit_sym = currency_symbol(single_currency) if single_currency != "MIXED" else ""
-unit_label = single_currency if single_currency != "MIXED" else "Ledger Currency"
+unit_sym = currency_symbol(selected_currency)
+unit_label = selected_currency
 
 def _fmt_spend(val: float) -> str:
-    if single_currency == "INR":
+    if selected_currency == "INR":
         return f"₹{val/1e7:.1f} Cr"
     return f"{unit_sym}{val:,.0f}"
 
 # ── KPI Row ────────────────────────────────────────────────────────
 c1, c2, c3, c4, c5 = st.columns(5)
 with c1:
-    st.metric("Total Invoiced", _fmt_spend(total_spend))
+    st.metric(f"Total Invoiced ({selected_currency})", _fmt_spend(total_spend))
 with c2:
     pct_paid = f"{paid_total/total_spend*100:.0f}%" if total_spend else "0%"
     st.metric("Paid", _fmt_spend(paid_total), delta=pct_paid)
@@ -87,7 +107,10 @@ st.markdown("---")
 
 # ── Monthly Payment Trends ────────────────────────────────────────
 st.markdown("### 📈 Monthly Payment Trends")
-monthly = pd.DataFrame(overview.get("monthly_status_series", []))
+series_by_currency = overview.get("monthly_status_series_by_currency") or {}
+monthly = pd.DataFrame(
+    series_by_currency.get(selected_currency, overview.get("monthly_status_series", []))
+)
 if not monthly.empty:
     fig_trend = px.area(
         monthly,
@@ -116,7 +139,9 @@ st.markdown("---")
 # ── Contract Cap vs Actual Spend ──────────────────────────────────
 st.markdown("### 🔴 Contract Cap vs Actual Payments")
 
-monthly_vendor = pd.DataFrame(overview.get("monthly_vendor_records", []))
+monthly_vendor = pd.DataFrame(monthly_vendor_raw)
+if not monthly_vendor.empty and "currency" in monthly_vendor.columns:
+    monthly_vendor = monthly_vendor[monthly_vendor["currency"] == selected_currency].copy()
 avg_by_vendor = overview.get("average_invoice_by_vendor", {})
 
 if not monthly_vendor.empty:
@@ -240,6 +265,8 @@ st.markdown("---")
 # ── Invoice Amount Distribution (Anomaly Scatter) ─────────────────
 st.markdown("### 🎯 Invoice Amount Distribution & Outliers")
 sample_df = pd.DataFrame(overview.get("invoice_sample", []))
+if not sample_df.empty and "currency" in sample_df.columns:
+    sample_df = sample_df[sample_df["currency"] == selected_currency].copy()
 if not sample_df.empty:
     col_f1, col_f2 = st.columns(2)
     with col_f1:
@@ -280,6 +307,8 @@ if not sample_df.empty:
 st.markdown("---")
 st.markdown("### 🔍 Potential Duplicate Payments")
 dups = pd.DataFrame(overview.get("duplicate_payments", []))
+if not dups.empty and "currency" in dups.columns:
+    dups = dups[dups["currency"] == selected_currency].copy()
 if not dups.empty:
     st.error(f"⚠️ Found {len(dups)} potential duplicate payment entries!")
     dups_disp = dups[["vendor_name", "invoice_date", "amount_due", "occurrences"]].copy()

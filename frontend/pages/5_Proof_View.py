@@ -232,6 +232,7 @@ with _col_signout:
     if st.button("Sign out", key="audit_signout"):
         st.session_state["auth_token"] = None
         st.session_state["username"] = ""
+        st.session_state["user_role"] = "analyst"
         st.session_state["audit_results_by_vendor"] = {}
         st.rerun()
 

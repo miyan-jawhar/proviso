@@ -293,6 +293,12 @@ with tab5:
         "and triggering an immediate re-audit."
     )
     if render_inline_login("xai_hitl"):
+        is_admin = st.session_state.get("user_role") == "admin"
+        if not is_admin:
+            st.info(
+                "Signed in with analyst permissions. Approving global vendor aliases requires "
+                "administrator credentials; you may review queue items or sign in as `admin`."
+            )
         open_reviews = api_get("/reviews", params={"status": "OPEN"}) or {"records": []}
         vendors_list = api_get("/analytics/vendors") or []
         vendor_choice_map = {
@@ -331,7 +337,12 @@ with tab5:
                             )
                         b1, b2 = st.columns(2)
                         with b1:
-                            if st.button("Approve Alias & Re-Run Audit", type="primary", key=f"approve_btn_{rid}"):
+                            if st.button(
+                                "Approve Alias & Re-Run Audit",
+                                type="primary",
+                                disabled=not is_admin,
+                                key=f"approve_btn_{rid}",
+                            ):
                                 res = api_post(
                                     f"/reviews/{rid}/approve-alias",
                                     {

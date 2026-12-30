@@ -151,10 +151,11 @@ def _mock_get(url: str, **_kwargs):
     return _FakeResponse({})
 
 
-def _run_authenticated_page(page_path: Path):
+def _run_authenticated_page(page_path: Path, *, role: str = "admin"):
     at = AppTest.from_file(str(page_path), default_timeout=20)
     at.session_state["auth_token"] = "test-access-token"
-    at.session_state["username"] = "admin"
+    at.session_state["username"] = "admin" if role == "admin" else "analyst_user"
+    at.session_state["user_role"] = role
     with patch("requests.get", side_effect=_mock_get):
         at.run()
     assert not at.exception, f"Uncaught exception on {page_path.name}: {at.exception}"
@@ -172,10 +173,14 @@ def test_all_pages_render_and_respect_currency_and_hitl():
     for fname in ("1_Chat.py", "2_Risk_Dashboard.py", "6_Upload_Audit.py"):
         _run_authenticated_page(PAGES_DIR / fname)
 
+    # Verify analyst role gets governance/upload warning banner cleanly without crash
+    analyst_upload = _run_authenticated_page(PAGES_DIR / "6_Upload_Audit.py", role="analyst")
+    assert any("administrator" in w.value.lower() for w in analyst_upload.warning)
+
     cost_at = _run_authenticated_page(PAGES_DIR / "3_Cost_Analytics.py")
     metric_pairs = {m.label: m.value for m in cost_at.metric}
     assert metric_pairs.get("False Positives Prevented") == "1"
-    assert metric_pairs.get("Total Invoiced", "").startswith("$")
+    assert metric_pairs.get("Total Invoiced (USD)", "").startswith("$")
 
     xai_at = _run_authenticated_page(PAGES_DIR / "4_XAI_Explorer.py")
     markdown_blob = "\n".join(el.value for el in xai_at.markdown)
@@ -188,3 +193,253 @@ def test_all_pages_render_and_respect_currency_and_hitl():
     assert "₹" not in proof_metrics.get("Largest monthly excess", "")
     info_blob = "\n".join(el.value for el in proof_at.info)
     assert "Line-item algebra prevented 1 false-positive" in info_blob
+
+
+def test_cost_analytics_mixed_currency_scopes_separately():
+    def _mixed_get(url: str, **kwargs):
+        if url.endswith("/analytics/cost-overview"):
+            return _FakeResponse({
+                "totals": {"total_invoiced": 500000.0, "paid": 500000.0, "overdue": 0.0, "pending": 0.0},
+                "totals_currency": "INR",
+                "is_mixed_currency": True,
+                "currencies": ["INR", "USD"],
+                "totals_by_currency": {
+                    "INR": {"total_invoiced": 500000.0, "paid": 500000.0, "overdue": 0.0, "pending": 0.0},
+                    "USD": {"total_invoiced": 12500.0, "paid": 12500.0, "overdue": 0.0, "pending": 0.0},
+                },
+                "monthly_status_series_by_currency": {
+                    "INR": [{"month": "2025-01", "payment_status": "PAID", "currency": "INR", "amount_due": 500000.0}],
+                    "USD": [{"month": "2025-02", "payment_status": "PAID", "currency": "USD", "amount_due": 12500.0}],
+                },
+                "monthly_vendor_records": [
+                    {
+                        "vendor_id": 1,
+                        "vendor_name": "INR Vendor Ltd",
+                        "currency": "INR",
+                        "month": "2025-01",
+                        "monthly_cap": 600000.0,
+                        "monthly_invoiced": 500000.0,
+                        "excess": 0.0,
+                        "invoice_count": 1,
+                        "is_breach": False,
+                    },
+                    {
+                        "vendor_id": 101,
+                        "vendor_name": "USD Cloud Inc.",
+                        "currency": "USD",
+                        "month": "2025-02",
+                        "monthly_cap": 10000.0,
+                        "monthly_invoiced": 12500.0,
+                        "excess": 0.0,
+                        "false_positive_prevented": True,
+                        "invoice_count": 1,
+                        "is_breach": False,
+                    },
+                ],
+                "average_invoice_by_vendor": {"1": 500000.0, "101": 12500.0},
+                "reconciliation_summary": {"false_positives_eliminated": 1},
+                "duplicate_payments": [],
+                "invoice_sample": [],
+            })
+        return _mock_get(url, **kwargs)
+
+    at = AppTest.from_file(str(PAGES_DIR / "3_Cost_Analytics.py"), default_timeout=20)
+    at.session_state["auth_token"] = "test-access-token"
+    at.session_state["username"] = "admin"
+    at.session_state["user_role"] = "admin"
+    with patch("requests.get", side_effect=_mixed_get):
+        at.run()
+        assert not at.exception
+        assert any("without unscaled cross-currency addition" in el.value for el in at.info)
+        # Switch currency selector from INR to USD and confirm USD metric is 12,500 (never 512,500)
+        at.selectbox[0].set_value("USD").run()
+        assert not at.exception
+        metrics = {m.label: m.value for m in at.metric}
+        assert metrics.get("Total Invoiced (USD)") == "$12,500"
+
+
+def test_live_fastapi_unmocked_ui_pages():
+    import asyncio
+    import os
+    import socket
+    import sys
+    import tempfile
+    import threading
+    import time
+
+    import requests
+    import uvicorn
+    from langchain_core.documents import Document
+
+    repo_root = Path(__file__).resolve().parents[2]
+    backend_dir = str(repo_root / "backend")
+    if backend_dir not in sys.path:
+        sys.path.insert(0, backend_dir)
+
+    from app.config import get_settings
+    from app.core import database
+    from app.main import app
+
+    class _LiveMemStore:
+        def __init__(self):
+            self._texts: list[str] = []
+            self._metas: list[dict] = []
+
+        def add_texts(self, texts, metadatas=None, ids=None):
+            self._texts.extend(texts)
+            self._metas.extend(metadatas or [{} for _ in texts])
+
+        def get(self, include=None, where=None):
+            indices = range(len(self._metas))
+            if where and "vendor_name" in where:
+                indices = [i for i in indices if self._metas[i].get("vendor_name") == where["vendor_name"]]
+            return {"documents": [self._texts[i] for i in indices], "metadatas": [self._metas[i] for i in indices]}
+
+        def similarity_search_with_relevance_scores(self, _q, k=6, filter=None):
+            indices = range(len(self._metas))
+            if filter and "vendor_name" in filter:
+                indices = [i for i in indices if self._metas[i].get("vendor_name") == filter["vendor_name"]]
+            return [(Document(page_content=self._texts[i], metadata=self._metas[i]), 0.92) for i in list(indices)[:k]]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "live_ui.db"
+        orig_env = {
+            k: os.environ.get(k)
+            for k in ("DATABASE_URL", "DATABASE_URL_SYNC", "DATABASE_READONLY_URL", "SEED_DEMO_ADMIN", "BACKEND_API_URL")
+        }
+        os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path.as_posix()}"
+        os.environ["DATABASE_URL_SYNC"] = f"sqlite:///{db_path.as_posix()}"
+        os.environ["DATABASE_READONLY_URL"] = f"sqlite:///{db_path.as_posix()}"
+        os.environ["SEED_DEMO_ADMIN"] = "true"
+        get_settings.cache_clear()
+        database._engine = None
+        database._session_factory = None
+
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        live_url = f"http://127.0.0.1:{port}"
+        os.environ["BACKEND_API_URL"] = live_url
+
+        config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+        server = uvicorn.Server(config)
+        thread = threading.Thread(target=server.run, daemon=True)
+        mem_store = _LiveMemStore()
+
+        try:
+            import app.routes.query as query_route
+            from app.agents.finance_agent import create_finance_node
+            from app.agents.legal_agent import create_legal_node
+            from app.agents.risk_synthesizer import create_risk_synthesizer_node
+            from app.agents.state import AgentState
+            from app.agents.supervisor import create_supervisor_node
+            from langgraph.graph import END, StateGraph
+
+            live_settings = get_settings()
+            wf = StateGraph(AgentState)
+            wf.add_node("supervisor", create_supervisor_node(None))
+            wf.add_node("legal_agent", create_legal_node(None, mem_store, 0.25, live_settings.database_readonly_url))
+            wf.add_node("finance_agent", create_finance_node(None, live_settings.database_readonly_url))
+            wf.add_node("risk_synthesizer", create_risk_synthesizer_node(None))
+            wf.add_conditional_edges(
+                "supervisor",
+                lambda s: END if s.get("next_node") == "FINISH" else s["next_node"],
+                {"legal_agent": "legal_agent", "finance_agent": "finance_agent", "risk_synthesizer": "risk_synthesizer", END: END},
+            )
+            wf.add_edge("legal_agent", "supervisor")
+            wf.add_edge("finance_agent", "supervisor")
+            wf.add_edge("risk_synthesizer", "supervisor")
+            wf.set_entry_point("supervisor")
+            live_graph = wf.compile()
+
+            with patch("app.routes.ingest._get_vectorstore", return_value=mem_store), \
+                 patch.object(query_route, "_get_graph", return_value=live_graph):
+                thread.start()
+                for _ in range(50):
+                    try:
+                        if requests.get(f"{live_url}/health", timeout=0.5).status_code == 200:
+                            break
+                    except requests.RequestException:
+                        time.sleep(0.1)
+
+                login_resp = requests.post(
+                    f"{live_url}/auth/login",
+                    json={"username": "admin", "password": "admin123"},
+                    timeout=5,
+                )
+                assert login_resp.status_code == 200, login_resp.text
+                admin_token = login_resp.json()["access_token"]
+                headers = {"Authorization": f"Bearer {admin_token}"}
+
+                contract_txt = (
+                    b"SERVICE AGREEMENT\n"
+                    b"Between: Client Corp And: Unmocked UI Vendor Inc.\n"
+                    b"Effective as of January 1, 2025 through December 31, 2025.\n"
+                    b"Monthly billing cap of USD 10,000.\n"
+                )
+                ing = requests.post(
+                    f"{live_url}/contracts/ingest",
+                    files={"file": ("unmocked_vendor.txt", contract_txt, "text/plain")},
+                    data={"vendor_name": "Unmocked UI Vendor Inc.", "currency": "USD"},
+                    headers=headers,
+                    timeout=10,
+                )
+                assert ing.status_code == 200, ing.text
+
+                csv_bytes = (
+                    b"vendor_name,invoice_ref,invoice_date,amount_due,payment_status,category,quantity,unit_rate\n"
+                    b"Unmocked UI Vendor Inc.,INV-U-1,2025-03-10,14500.00,OVERDUE,FIXED_FEE,1,14500\n"
+                )
+                inv = requests.post(
+                    f"{live_url}/invoices/upload",
+                    files={"file": ("unmocked.csv", csv_bytes, "text/csv")},
+                    headers=headers,
+                    timeout=10,
+                )
+                assert inv.status_code == 200, inv.text
+
+                # Exercise Streamlit pages directly against the live TCP FastAPI server with ZERO HTTP mocks
+                if str(FRONTEND_DIR) not in sys.path:
+                    sys.path.insert(0, str(FRONTEND_DIR))
+                import api_client
+                orig_api_url = api_client.API_URL
+                api_client.API_URL = live_url
+                try:
+                    for page_name in ("3_Cost_Analytics.py", "4_XAI_Explorer.py", "6_Upload_Audit.py"):
+                        at = AppTest.from_file(str(PAGES_DIR / page_name), default_timeout=20)
+                        at.session_state["auth_token"] = admin_token
+                        at.session_state["username"] = "admin"
+                        at.session_state["user_role"] = "admin"
+                        at.run()
+                        assert not at.exception, f"Live unmocked exception on {page_name}: {at.exception}"
+
+                    proof_at = AppTest.from_file(str(PAGES_DIR / "5_Proof_View.py"), default_timeout=20)
+                    proof_at.session_state["auth_token"] = admin_token
+                    proof_at.session_state["username"] = "admin"
+                    proof_at.session_state["user_role"] = "admin"
+                    proof_at.run()
+                    p_metrics = {m.label: m.value for m in proof_at.metric}
+                    assert p_metrics.get("Monthly contract cap") == "$10,000"
+                    assert p_metrics.get("Largest monthly excess") == "$4,500"
+                    # Click live "Run Agent Audit" button -> real POST /query -> Risk Scorecard UI
+                    audit_btn = next(b for b in proof_at.button if b.key == "run_audit_btn")
+                    audit_btn.click().run()
+                    assert not proof_at.exception
+                    md_all = "\n".join(el.value for el in proof_at.markdown)
+                    assert "CRITICAL" in md_all
+                finally:
+                    api_client.API_URL = orig_api_url
+        finally:
+            server.should_exit = True
+            thread.join(timeout=5)
+            if database._engine is not None:
+                asyncio.run(database._engine.dispose())
+            database._engine = None
+            database._session_factory = None
+            for k, val in orig_env.items():
+                if val is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = val
+            get_settings.cache_clear()

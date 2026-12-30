@@ -31,6 +31,8 @@ def ensure_auth_state() -> None:
         st.session_state["auth_token"] = None
     if "username" not in st.session_state:
         st.session_state["username"] = ""
+    if "user_role" not in st.session_state:
+        st.session_state["user_role"] = "analyst"
 
 
 def is_demo_mode_enabled() -> bool:
@@ -53,6 +55,7 @@ def activate_demo_session() -> bool:
             data = resp.json()
             st.session_state["auth_token"] = data["access_token"]
             st.session_state["username"] = "demo-reviewer"
+            st.session_state["user_role"] = data.get("role", "analyst")
             return True
         st.error(f"Demo session unavailable ({resp.status_code}).")
     except requests.RequestException:
@@ -72,6 +75,7 @@ def authenticate_user(username: str, password: str) -> tuple[bool, str]:
             data = resp.json()
             st.session_state["auth_token"] = data["access_token"]
             st.session_state["username"] = username
+            st.session_state["user_role"] = data.get("role", "analyst")
             return True, ""
         return False, f"Sign in failed ({resp.status_code})."
     except requests.RequestException:
@@ -90,6 +94,7 @@ def register_user(username: str, password: str, full_name: str = "") -> tuple[bo
             data = resp.json()
             st.session_state["auth_token"] = data["access_token"]
             st.session_state["username"] = username
+            st.session_state["user_role"] = data.get("role", "analyst")
             return True, ""
         return False, f"Registration failed ({resp.status_code}): {resp.text[:200]}"
     except requests.RequestException:

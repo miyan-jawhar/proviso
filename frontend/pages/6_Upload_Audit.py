@@ -34,6 +34,12 @@ st.caption(
 if not render_inline_login("upload_audit"):
     st.stop()
 
+if st.session_state.get("user_role") != "admin":
+    st.warning(
+        "Uploading contracts and ledger CSVs modifies global validation state and requires an "
+        "administrator session (`admin`). Sign out from the Home sidebar to switch accounts if needed."
+    )
+
 headers = {"Authorization": f"Bearer {st.session_state['auth_token']}"}
 
 col_contract, col_invoices = st.columns(2)
@@ -100,15 +106,15 @@ with col_invoices:
     with st.container(border=True):
         st.subheader("2. Invoice Ledger Upload (SQL)")
         st.caption(
-            "Supports optional line-item columns (`category`, `quantity`, `unit_rate`, `recipient_name`) "
-            "for deterministic overtime, expense, milestone, and multi-recipient reconciliation."
+            "Supports `invoice_ref` to group multiple line items under one invoice plus "
+            "`category`, `quantity`, `unit_rate`, and `recipient_name` for deterministic reconciliation."
         )
         sample_vendor = st.session_state.get("last_uploaded_vendor", "Acme Cloud Holdings Inc.")
         sample_csv = (
-            "vendor_name,invoice_date,amount_due,payment_status,category,quantity,unit_rate,recipient_name\n"
-            f"{sample_vendor},2025-02-10,12000.00,PAID,RETAINER,1,12000.00,\n"
-            f"{sample_vendor},2025-02-15,2500.00,PAID,OVERTIME_HOURS,10,250.00,\n"
-            f"{sample_vendor},2025-03-05,18500.00,OVERDUE,FIXED_FEE,1,18500.00,\n"
+            "vendor_name,invoice_ref,invoice_date,amount_due,payment_status,category,quantity,unit_rate,recipient_name\n"
+            f"{sample_vendor},INV-2025-0201,2025-02-10,12000.00,PAID,RETAINER,1,12000.00,\n"
+            f"{sample_vendor},INV-2025-0201,2025-02-10,2500.00,PAID,OVERTIME_HOURS,10,250.00,\n"
+            f"{sample_vendor},INV-2025-0301,2025-03-05,18500.00,OVERDUE,FIXED_FEE,1,18500.00,\n"
         )
         st.download_button(
             "Download Sample Invoice CSV Template",
