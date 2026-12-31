@@ -340,6 +340,9 @@ def _has_mid_month_invoice_split(engine, cap_term: dict) -> str | None:
     if not split_months:
         return None
     try:
+        is_sqlite = engine.dialect.name == "sqlite"
+        eff_param = str(eff)[:10] if is_sqlite else date.fromisoformat(str(eff)[:10])
+        exp_param = str(exp)[:10] if is_sqlite else date.fromisoformat(str(exp)[:10])
         with engine.connect() as conn:
             rows = conn.execute(
                 text(
@@ -347,13 +350,14 @@ def _has_mid_month_invoice_split(engine, cap_term: dict) -> str | None:
                     "FROM invoices AS i JOIN vendors AS v ON v.vendor_id = i.vendor_id "
                     "WHERE v.vendor_name = :vendor_name AND i.invoice_date BETWEEN :eff AND :exp"
                 ),
-                {"vendor_name": vendor_name, "eff": eff, "exp": exp},
+                {"vendor_name": vendor_name, "eff": eff_param, "exp": exp_param},
             ).fetchall()
         for row in rows:
             ym = str(row[0])[:7]
             if ym in split_months:
                 return ym
-    except Exception:
+    except Exception as exc:
+        logger.warning("Mid-month split check failed for '%s': %s", vendor_name, exc)
         return None
     return None
 
@@ -440,10 +444,12 @@ def _run_line_item_reconciliation(engine, dialect: str, cap_term: dict) -> tuple
     allowances = [float(r["authorized_allowance"]) for r in breach_rows]
     max_excess = round(max(excesses), 2) if excesses else 0.0
     total_excess = round(sum(excesses), 2) if excesses else 0.0
-    max_ratio = round(
-        max((r["reconciled_excess"] / r["authorized_allowance"]) for r in breach_rows if r["authorized_allowance"] > 0),
-        4,
-    ) if breach_rows else 0.0
+    ratio_values = [
+        r["reconciled_excess"] / r["authorized_allowance"]
+        for r in breach_rows
+        if r["authorized_allowance"] > 0
+    ]
+    max_ratio = round(max(ratio_values, default=0.0), 4)
     worst_allow = allowances[excesses.index(max(excesses))] if excesses else cap_term["monthly_cap_inr"]
 
     cap_breach_result = {
@@ -880,10 +886,12 @@ def _format_monthly_cap_analysis(results, cap_term: dict) -> tuple[str, dict]:
     row_caps = [float(row[3]) for row in rows_list if len(row) >= 5]
     max_excess = round(max(excesses), 2) if excesses else 0.0
     total_excess = round(sum(excesses), 2) if excesses else 0.0
-    max_ratio = round(
-        max((float(row[4]) / float(row[3])) for row in rows_list if len(row) >= 5 and float(row[3]) > 0),
-        4,
-    ) if rows_list else 0.0
+    ratio_values = [
+        float(row[4]) / float(row[3])
+        for row in rows_list
+        if len(row) >= 5 and float(row[3]) > 0
+    ]
+    max_ratio = round(max(ratio_values, default=0.0), 4)
     worst_row_cap = row_caps[excesses.index(max(excesses))] if excesses else cap
 
     cap_breach_result = {

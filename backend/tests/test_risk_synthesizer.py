@@ -201,6 +201,28 @@ class TestRiskSynthesizerNode(unittest.TestCase):
         actions = result["context_data"]["risk_scorecard"].get("recommended_actions", [])
         self.assertGreater(len(actions), 0)
 
+    def test_adjacent_high_penalty_does_not_bleed_into_compliant_gdpr(self):
+        state = _make_state(
+            messages=[
+                {
+                    "role": "legal_agent",
+                    "content": (
+                        "LEGAL ANALYSIS REPORT:\n"
+                        "- GDPR Compliance: Contract contains GDPR and data-protection language.\n"
+                        "- Late Payment Penalty: Late fee of 37% per annum triggers RISK_LEVEL: HIGH.\n"
+                    ),
+                },
+                {"role": "finance_agent", "content": "All invoices are within the monthly cap."},
+            ],
+        )
+        result = self.node(state)
+        dims = {
+            d["dimension"]: d
+            for d in result["context_data"]["risk_scorecard"]["risk_dimensions"]
+        }
+        self.assertEqual(dims["GDPR / Data Protection"]["severity"], "LOW")
+        self.assertEqual(dims["Late-Payment Penalty"]["severity"], "HIGH")
+
 
 if __name__ == "__main__":
     unittest.main()

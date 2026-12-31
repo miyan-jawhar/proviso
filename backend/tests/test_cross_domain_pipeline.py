@@ -624,3 +624,158 @@ class CrossDomainPipelineTests(unittest.TestCase):
 
         rej_res = extract_span_grounded_clause(_HourlyFalsePositiveLLM(), "Hourly Co", [hourly_text], [hourly_text])
         self.assertEqual(rej_res["status"], "ungrounded")
+
+    def test_aggregate_cap_computes_incremental_monthly_overage(self):
+        from app.core.obligation_engine import reconcile_contract_ledger
+
+        contract = {
+            "effective_date": "2024-01-01",
+            "expiry_date": "2024-12-31",
+            "monthly_cap": 30000,
+            "obligation_type": "aggregate_cap",
+            "contract_modifiers": {"aggregate_cap": 20000},
+        }
+        invoices = [
+            {"invoice_id": 101, "invoice_date": "2024-01-15", "amount_due": 25000},
+            {"invoice_id": 102, "invoice_date": "2024-02-15", "amount_due": 10000},
+        ]
+        standard_res = reconcile_contract_ledger(contract, invoices=invoices)
+        self.assertEqual(standard_res["monthly_records"][0]["reconciled_excess"], 5000.0)
+        self.assertEqual(standard_res["monthly_records"][1]["reconciled_excess"], 10000.0)
+        self.assertEqual(
+            sum(r["reconciled_excess"] for r in standard_res["monthly_records"]),
+            15000.0,
+        )
+
+        line_items = [
+            {"invoice_id": 101, "invoice_date": "2024-01-15", "category": "RETAINER", "quantity": 1, "unit_rate": 25000, "amount": 25000},
+            {"invoice_id": 102, "invoice_date": "2024-02-15", "category": "RETAINER", "quantity": 1, "unit_rate": 10000, "amount": 10000},
+        ]
+        li_res = reconcile_contract_ledger(contract, invoices=invoices, line_items=line_items)
+        self.assertEqual(li_res["monthly_records"][0]["reconciled_excess"], 5000.0)
+        self.assertEqual(li_res["monthly_records"][1]["reconciled_excess"], 10000.0)
+        self.assertEqual(
+            sum(r["reconciled_excess"] for r in li_res["monthly_records"]),
+            15000.0,
+        )
+
+    def test_contract_parser_expiry_priority_and_dynamic_quarter_schedule(self):
+        from app.core.contract_parser import (
+            extract_cap_period_bounds,
+            extract_contract_dates,
+            iter_cap_matches,
+        )
+
+        text = (
+            "Effective as of January 1, 2025 through February 15, 2025 transition period, "
+            "expiring on December 31, 2026.\n"
+            "Monthly fee of USD 30,000 per month for the first 2 quarters, "
+            "and monthly fee of USD 10,000 per month for the next 6 quarters."
+        )
+        eff, exp = extract_contract_dates(text)
+        self.assertEqual(eff, "2025-01-01")
+        self.assertEqual(exp, "2026-12-31")
+
+        matches = list(iter_cap_matches(text))
+        self.assertEqual(len(matches), 2)
+        b1 = extract_cap_period_bounds(text, matches[0].start(), matches[0].end(), eff, exp)
+        b2 = extract_cap_period_bounds(text, matches[1].start(), matches[1].end(), eff, exp)
+        self.assertEqual(b1, ("2025-01-01", "2025-06-30"))
+        self.assertEqual(b2, ("2025-07-01", "2026-12-31"))
+
+    def test_per_calendar_month_nte_and_zero_allowance_breach_safety(self):
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+
+        from app.agents.finance_agent import _run_line_item_reconciliation
+        from app.core.contract_parser import extract_contract_modifiers
+        from sqlalchemy import create_engine
+
+        mods_monthly = extract_contract_modifiers("Fees not to exceed USD 10,000 per calendar month.")
+        self.assertNotIn("aggregate_cap", mods_monthly)
+
+        mods_agg = extract_contract_modifiers("Total amount of compensation not to exceed USD 60,000 over the term.")
+        self.assertEqual(mods_agg.get("aggregate_cap"), 60000)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "zero_allow.db"
+            conn = sqlite3.connect(db_file)
+            conn.execute("CREATE TABLE vendors (vendor_id INTEGER, vendor_name TEXT)")
+            conn.execute("CREATE TABLE invoices (invoice_id INTEGER, vendor_id INTEGER, invoice_date DATE, amount_due REAL, payment_status TEXT)")
+            conn.execute(
+                "CREATE TABLE invoice_line_items (line_id INTEGER, invoice_id INTEGER, vendor_id INTEGER, invoice_date DATE, "
+                "category TEXT, quantity REAL, unit_rate REAL, amount REAL, recipient_name TEXT)"
+            )
+            conn.execute("INSERT INTO vendors VALUES (1, 'AggOnly Corp')")
+            conn.execute("INSERT INTO invoices VALUES (1, 1, '2025-01-10', 6000.0, 'OVERDUE')")
+            conn.execute("INSERT INTO invoice_line_items VALUES (1, 1, 1, '2025-01-10', 'RETAINER', 1, 6000.0, 6000.0, NULL)")
+            conn.commit()
+            conn.close()
+
+            eng = create_engine(f"sqlite:///{db_file.as_posix()}")
+            try:
+                outcome = _run_line_item_reconciliation(
+                    eng,
+                    "sqlite",
+                    {
+                        "vendor_id": 1,
+                        "vendor_name": "AggOnly Corp",
+                        "effective_date": "2025-01-01",
+                        "expiry_date": "2025-12-31",
+                        "monthly_cap_inr": 0,
+                        "currency": "USD",
+                        "obligation_type": "aggregate_cap",
+                        "contract_modifiers": {"aggregate_cap": 5000},
+                        "tiers": [],
+                    },
+                )
+            finally:
+                eng.dispose()
+            self.assertIsNotNone(outcome)
+            assert outcome is not None
+            _, cap_breach, _ = outcome
+            self.assertEqual(cap_breach["breach_months"], ["2025-01"])
+            self.assertEqual(cap_breach["max_breach_ratio"], 0.0)
+
+    def test_grounded_extractor_blocks_percentage_backtracking_and_zero_cap_format_safe(self):
+        from app.agents.finance_agent import _format_monthly_cap_analysis
+        from app.core.grounded_extractor import GroundedClauseProposal, verify_grounded_proposal
+
+        bad_pct_proposal = GroundedClauseProposal(
+            found=True,
+            obligation_type="hard_cap",
+            amount=3.0,
+            currency="USD",
+            exact_quote="late payment fee of 35% per month",
+        )
+        ok_pct, err_pct = verify_grounded_proposal(
+            bad_pct_proposal, ["Late payment fee of 35% per month applies."]
+        )
+        self.assertFalse(ok_pct)
+        self.assertIn("not verified", err_pct)
+
+        bad_trunc_proposal = GroundedClauseProposal(
+            found=True,
+            obligation_type="hard_cap",
+            amount=1000.0,
+            currency="USD",
+            exact_quote="Maximum fee of USD 10,000 per month",
+        )
+        ok_trunc, _ = verify_grounded_proposal(
+            bad_trunc_proposal, ["Maximum fee of USD 10,000 per month."]
+        )
+        self.assertFalse(ok_trunc)
+
+        analysis, cap_res = _format_monthly_cap_analysis(
+            [("ZeroTrial Corp", "2025-01", 500.0, 0, 500.0)],
+            {
+                "vendor_name": "ZeroTrial Corp",
+                "monthly_cap_inr": 0,
+                "effective_date": "2025-01-01",
+                "expiry_date": "2025-12-31",
+            },
+        )
+        self.assertIn("BREACH", analysis)
+        self.assertEqual(cap_res["max_breach_ratio"], 0.0)
+        self.assertEqual(cap_res["breach_months"], ["2025-01"])

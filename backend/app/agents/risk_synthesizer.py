@@ -214,15 +214,37 @@ def _detect_gdpr_risk(legal_text: str) -> dict | None:
     """Return a GDPR risk dimension if legal findings mention compliance gaps."""
     if not legal_text:
         return None
-    lower = legal_text.lower()
+    lower_all = legal_text.lower()
     if (
-        "gdpr" not in lower
-        and "data protection" not in lower
-        and "data-protection" not in lower
+        "gdpr" not in lower_all
+        and "data protection" not in lower_all
+        and "data-protection" not in lower_all
     ):
         return None
 
-    if any(phrase in lower for phrase in (
+    # Scope analysis to GDPR / data-protection paragraphs/lines while excluding
+    # adjacent non-GDPR lines (e.g., bulleted late-payment penalty lines) so
+    # unrelated HIGH/CRITICAL sections do not bleed into GDPR status.
+    gdpr_segments: list[str] = []
+    for para in re.split(r"\n\s*\n", legal_text):
+        para_lower = para.lower()
+        if not any(k in para_lower for k in ("gdpr", "data protection", "data-protection")):
+            continue
+        kept_lines = [
+            ln.lower()
+            for ln in para.splitlines()
+            if any(k in ln.lower() for k in ("gdpr", "data protection", "data-protection"))
+            or not re.search(
+                r"\b(penalty|late[-\s]?fee|late[-\s]?payment|monthly\s+cap|billing\s+cap|termination)\b",
+                ln,
+                re.IGNORECASE,
+            )
+        ]
+        if kept_lines:
+            gdpr_segments.append("\n".join(kept_lines))
+    scoped = "\n".join(gdpr_segments) if gdpr_segments else lower_all
+
+    if any(phrase in scoped for phrase in (
         "no gdpr", "missing gdpr", "absent", "not found",
         "risk_level: high", "risk_level: critical",
     )):
@@ -233,8 +255,9 @@ def _detect_gdpr_risk(legal_text: str) -> dict | None:
             "evidence_type": "rag_legal",
             "citations": [],
         }
-    if any(phrase in lower for phrase in (
-        "gdpr compliant", "data protection clause present", "risk_level: low",
+    if any(phrase in scoped for phrase in (
+        "contains gdpr", "gdpr/data-protection language", "gdpr compliant",
+        "data protection clause present", "risk_level: low",
     )):
         return {
             "dimension": "GDPR / Data Protection",

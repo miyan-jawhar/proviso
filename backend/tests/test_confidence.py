@@ -415,3 +415,28 @@ class RetrievalConfidenceTests(unittest.TestCase):
 
         self.assertEqual(response.review_escalations[0].status, "human_review_required")
         self.assertEqual(response.review_escalations[0].reason_code, "low_retrieval_confidence")
+
+    def test_named_vendor_cap_queries_bypass_vague_scope_clarification(self):
+        supervisor = create_supervisor_node(_NeverCallLLM())
+        for query in (
+            "Did Doyle Ltd exceed its monthly cap?",
+            "Did Mcclain, Miller and Henderson breach the monthly cap?",
+            "Has Acme Corp exceeded its cap?",
+        ):
+            state = _state()
+            state["iteration_count"] = 0
+            state["messages"][0]["content"] = query
+            result = supervisor(state)
+            self.assertEqual(result["next_node"], "legal_agent", msg=query)
+            self.assertEqual(result.get("review_escalations", []), [], msg=query)
+
+        for ambiguous_query in (
+            "Was the vendor compliant with its cap?",
+            "Did they exceed their monthly cap?",
+        ):
+            state = _state()
+            state["iteration_count"] = 0
+            state["messages"][0]["content"] = ambiguous_query
+            result = supervisor(state)
+            self.assertEqual(result["next_node"], "FINISH", msg=ambiguous_query)
+            self.assertEqual(result["review_escalations"][0]["reason_code"], "missing_subject_or_period", msg=ambiguous_query)

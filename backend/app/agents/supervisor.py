@@ -13,7 +13,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from app.agents.llm_utils import response_text
 from app.agents.review import build_review_escalation
 from app.agents.state import AgentState
-from app.core.entity_matching import is_monthly_cap_question
+from app.core.entity_matching import has_explicit_vendor_subject, is_monthly_cap_question
 
 SUPERVISOR_SYSTEM_PROMPT = """You are an Enterprise Operations Supervisor AI for a global corporation.
 Your role is to analyze incoming queries and route them to the appropriate specialist agent.
@@ -354,11 +354,13 @@ def _needs_scope_clarification(query: str) -> bool:
         normalized,
     ))
     vague_cap = bool(re.search(
-        r"\b(the|its|this)\s+(annual|monthly|billing)?\s*cap\b",
+        r"\b(the|its|their|this)\s+(annual|monthly|billing)?\s*cap\b",
         normalized,
     ))
     ambiguous_initials = bool(re.search(r"\b[a-z]\.\s*[a-z]\.\s+[a-z]+\b", normalized))
-    return asks_for_determination and (vague_cap or ambiguous_initials)
+    return asks_for_determination and (
+        ambiguous_initials or (vague_cap and not has_explicit_vendor_subject(query))
+    )
 
 
 def _is_contract_cap_overpayment_question(query: str) -> bool:
