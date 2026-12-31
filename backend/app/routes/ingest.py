@@ -6,6 +6,7 @@ import asyncio
 import csv
 import io
 import json
+import math
 import re
 import threading
 from datetime import date, datetime, timezone
@@ -295,8 +296,37 @@ def _ingest_contract_sync(
     resolved_vendor = (vendor_name or "").strip() or _infer_vendor_name(full_text, filename)
     preview = summarize_contract_preview(full_text)
     parsed_eff, parsed_exp = extract_contract_dates(full_text)
-    eff = (effective_date or "").strip() or parsed_eff or ""
-    exp = (expiry_date or "").strip() or parsed_exp or ""
+
+    if effective_date and effective_date.strip():
+        try:
+            eff = date.fromisoformat(effective_date.strip()).isoformat()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="effective_date must be a valid ISO date (YYYY-MM-DD).",
+            ) from exc
+    else:
+        eff = parsed_eff or ""
+
+    if expiry_date and expiry_date.strip():
+        try:
+            exp = date.fromisoformat(expiry_date.strip()).isoformat()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="expiry_date must be a valid ISO date (YYYY-MM-DD).",
+            ) from exc
+    else:
+        exp = parsed_exp or ""
+
+    if eff and exp and date.fromisoformat(eff) > date.fromisoformat(exp):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="effective_date cannot be later than expiry_date.",
+        )
+
+    caps = preview.get("extracted_caps") or []
+    resolved_currency = (caps[0].get("currency") if caps else None) or (currency or "USD").strip().upper() or "USD"
 
     risk_tier = (
         "HIGH"
@@ -311,6 +341,8 @@ def _ingest_contract_sync(
         try:
             with engine.begin() as conn:
                 _ensure_ledger_schema(conn, engine.dialect.name)
+                if engine.dialect.name == "postgresql":
+                    conn.execute(text("LOCK TABLE vendors IN SHARE ROW EXCLUSIVE MODE"))
                 vendor_id, canonical_vendor = _get_or_create_vendor(
                     conn, resolved_vendor, risk_tier=risk_tier
                 )
@@ -357,10 +389,28 @@ def _ingest_contract_sync(
                     "parent_text": parent_chunk[:1500],
                     "effective_date": eff,
                     "expiry_date": exp,
-                    "currency": currency.upper(),
+                    "currency": resolved_currency,
                 })
 
     vectorstore = _get_vectorstore()
+    if doc_type != "amendment":
+        try:
+            if hasattr(vectorstore, "get") and hasattr(vectorstore, "delete"):
+                existing_vs = vectorstore.get(
+                    where={"vendor_name": canonical_vendor},
+                    include=["metadatas"],
+                )
+                existing_ids = existing_vs.get("ids") or []
+                existing_metas = existing_vs.get("metadatas") or []
+                stale_ids = [
+                    str(doc_id)
+                    for doc_id, meta in zip(existing_ids, existing_metas)
+                    if not isinstance(meta, dict) or meta.get("contract_type") != "amendment"
+                ]
+                if stale_ids:
+                    vectorstore.delete(ids=stale_ids)
+        except Exception:
+            pass
     vectorstore.add_texts(texts=chunks, metadatas=metadatas, ids=ids)
     invalidate_vendor_inventory_cache()
 
@@ -386,6 +436,8 @@ def _upload_invoices_sync(parsed_rows: list[dict[str, Any]]) -> InvoiceUploadRes
         try:
             with engine.begin() as conn:
                 _ensure_ledger_schema(conn, engine.dialect.name)
+                if engine.dialect.name == "postgresql":
+                    conn.execute(text("LOCK TABLE vendors, invoices IN SHARE ROW EXCLUSIVE MODE"))
                 next_inv_id = int(
                     conn.execute(text("SELECT COALESCE(MAX(invoice_id), 0) + 1 FROM invoices")).scalar() or 1
                 )
@@ -536,8 +588,8 @@ async def upload_invoices(
             amount = float(row["amount_due"])
         except (ValueError, KeyError, TypeError) as exc:
             raise HTTPException(status_code=400, detail="Invalid invoice_date or amount_due value.") from exc
-        if amount < 0:
-            raise HTTPException(status_code=400, detail="amount_due cannot be negative.")
+        if not math.isfinite(amount) or amount < 0:
+            raise HTTPException(status_code=400, detail="amount_due must be finite and non-negative.")
         status_val = (row.get("payment_status") or "PENDING").strip().upper()
         if status_val not in _ALLOWED_STATUSES:
             status_val = "PENDING"
@@ -548,12 +600,15 @@ async def upload_invoices(
             unit_rate = float(row["unit_rate"]) if row.get("unit_rate") not in (None, "") else amount
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid quantity or unit_rate value.") from exc
+        if not math.isfinite(qty) or not math.isfinite(unit_rate) or qty < 0 or unit_rate < 0:
+            raise HTTPException(status_code=400, detail="quantity and unit_rate must be finite and non-negative.")
+        inv_ref = (row.get("invoice_ref") or row.get("invoice_number") or "").strip()
         parsed_rows.append({
             "vendor_name": vname,
             "invoice_date": inv_date,
             "amount_due": amount,
             "payment_status": status_val,
-            "invoice_ref": (row.get("invoice_ref") or row.get("invoice_number") or "").strip(),
+            "invoice_ref": inv_ref,
             "category": category,
             "quantity": qty,
             "unit_rate": unit_rate,
@@ -562,5 +617,16 @@ async def upload_invoices(
 
     if not parsed_rows:
         raise HTTPException(status_code=400, detail="Uploaded CSV contains no rows.")
+
+    seen_ref_status: dict[tuple[str, str, str], str] = {}
+    for item in parsed_rows:
+        if item["invoice_ref"]:
+            rkey = (item["vendor_name"], item["invoice_date"].isoformat(), item["invoice_ref"])
+            prev_st = seen_ref_status.setdefault(rkey, item["payment_status"])
+            if prev_st != item["payment_status"]:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Conflicting payment_status values for invoice_ref '{item['invoice_ref']}'.",
+                )
 
     return await asyncio.to_thread(_upload_invoices_sync, parsed_rows)

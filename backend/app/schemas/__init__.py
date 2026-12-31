@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 # ── Auth Schemas ───────────────────────────────────────────────────
@@ -11,6 +11,14 @@ class UserRegister(BaseModel):
     username: str = Field(..., min_length=3, max_length=100)
     password: str = Field(..., min_length=6, max_length=200)
     full_name: Optional[str] = None
+
+    @field_validator("username")
+    @classmethod
+    def _validate_username_non_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise ValueError("username must contain at least 3 non-whitespace characters")
+        return cleaned
 
 class UserLogin(BaseModel):
     username: str

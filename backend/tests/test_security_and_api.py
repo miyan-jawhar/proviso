@@ -622,3 +622,252 @@ class SecurityAndAnalyticsAPITests(unittest.TestCase):
                     self.assertEqual(aliases.status_code, 200)
                     self.assertEqual(len(aliases.json()["records"]), 1)
 
+                    # Duplicate resolution / dismissal after closing must fail cleanly with 409 Conflict
+                    dup_approve = client.post(
+                        f"/reviews/{review_id}/approve-alias",
+                        json={
+                            "alias_name": "Alpha Cloud",
+                            "canonical_vendor_id": canon_vid,
+                            "evidence_note": "Duplicate resolve",
+                            "rerun_query": False,
+                        },
+                        headers=headers,
+                    )
+                    self.assertEqual(dup_approve.status_code, 409)
+                    dup_dismiss = client.post(
+                        f"/reviews/{review_id}/dismiss",
+                        json={"resolution_note": "Dismiss after resolve"},
+                        headers=headers,
+                    )
+                    self.assertEqual(dup_dismiss.status_code, 409)
+
+                    # Re-audit history entry is attributed to the original requester (hitl_analyst), not admin
+                    analyst_hist = client.get("/query/history", headers=analyst_headers)
+                    self.assertEqual(analyst_hist.status_code, 200)
+                    hist_ids = [r["audit_id"] for r in analyst_hist.json()["records"]]
+                    self.assertIn(body["resolved_audit_id"], hist_ids)
+
+    def test_ingest_reupload_validation_and_uncontracted_compliance_isolation(self):
+        class _DeletingMemoryStore:
+            def __init__(self):
+                self.docs: dict[str, tuple[str, dict]] = {}
+
+            def add_texts(self, texts, metadatas=None, ids=None):
+                for idx, text in enumerate(texts):
+                    cid = ids[idx] if ids and idx < len(ids) else f"doc-{len(self.docs) + idx}"
+                    meta = metadatas[idx] if metadatas and idx < len(metadatas) else {}
+                    self.docs[cid] = (text, meta)
+
+            def get(self, include=None, where=None):
+                matched_ids = [
+                    cid for cid, (_txt, meta) in self.docs.items()
+                    if not where or all(meta.get(k) == v for k, v in where.items())
+                ]
+                return {
+                    "ids": matched_ids,
+                    "documents": [self.docs[cid][0] for cid in matched_ids],
+                    "metadatas": [self.docs[cid][1] for cid in matched_ids],
+                }
+
+            def delete(self, ids=None):
+                for cid in ids or []:
+                    self.docs.pop(cid, None)
+
+            def similarity_search_with_relevance_scores(self, _query, k=6, filter=None):
+                matched = [
+                    Document(page_content=txt, metadata=meta)
+                    for txt, meta in self.docs.values()
+                    if not filter or all(meta.get(k) == v for k, v in filter.items())
+                ]
+                return [(doc, 0.9) for doc in matched[:k]]
+
+        mem_store = _DeletingMemoryStore()
+        with TestClient(app) as client:
+            reg = client.post("/auth/register", json={"username": "val_admin", "password": "secure-password"})
+            self.assertEqual(reg.status_code, 201)
+            eng = create_engine(f"sqlite:///{self.db_path.as_posix()}")
+            with eng.begin() as conn:
+                from sqlalchemy import text as sql_text
+                conn.execute(sql_text("UPDATE users SET role = 'admin' WHERE username = 'val_admin'"))
+            eng.dispose()
+            tok = client.post("/auth/login", json={"username": "val_admin", "password": "secure-password"}).json()["access_token"]
+            headers = {"Authorization": f"Bearer {tok}"}
+
+            # 1. Malformed / inverted dates and invalid CSV rows fail with 400
+            with patch("app.routes.ingest._get_vectorstore", return_value=mem_store):
+                bad_date = client.post(
+                    "/contracts/ingest",
+                    files={"file": ("c.txt", b"Monthly billing cap of USD 5,000.")},
+                    data={"vendor_name": "Date Check Vendor", "effective_date": "2025/01/01"},
+                    headers=headers,
+                )
+                self.assertEqual(bad_date.status_code, 400)
+                inv_date = client.post(
+                    "/contracts/ingest",
+                    files={"file": ("c.txt", b"Monthly billing cap of USD 5,000.")},
+                    data={"vendor_name": "Date Check Vendor", "effective_date": "2026-01-01", "expiry_date": "2025-01-01"},
+                    headers=headers,
+                )
+                self.assertEqual(inv_date.status_code, 400)
+
+                # 2. Contract re-upload purges stale Chroma chunks and preserves single canonical currency
+                first_ing = client.post(
+                    "/contracts/ingest",
+                    files={"file": ("v1.txt", b"Effective as of 2025-01-01 through 2025-12-31. Monthly cap USD 8,000.")},
+                    data={"vendor_name": "Reupload Vendor Ltd", "currency": "USD"},
+                    headers=headers,
+                )
+                self.assertEqual(first_ing.status_code, 200)
+                second_ing = client.post(
+                    "/contracts/ingest",
+                    files={
+                        "file": (
+                            "v2.txt",
+                            b"Effective as of 2025-01-01 through 2025-12-31. Monthly cap EUR 9,500. Includes full GDPR compliance obligations.",
+                        )
+                    },
+                    data={"vendor_name": "Reupload Vendor Ltd", "currency": "EUR"},
+                    headers=headers,
+                )
+                self.assertEqual(second_ing.status_code, 200)
+                stored_texts = " ".join(t for t, _m in mem_store.docs.values())
+                self.assertNotIn("8,000", stored_texts)
+                self.assertIn("9,500", stored_texts)
+                self.assertTrue(all(m["currency"] == "EUR" for _t, m in mem_store.docs.values()))
+
+            # 3. Negative quantity & conflicting invoice_ref statuses return 400
+            neg_csv = b"vendor_name,invoice_ref,invoice_date,amount_due,payment_status,category,quantity,unit_rate\nReupload Vendor Ltd,INV-N,2025-02-01,100,PAID,CONSULTING,-2,50\n"
+            self.assertEqual(client.post("/invoices/upload", files={"file": ("neg.csv", neg_csv)}, headers=headers).status_code, 400)
+
+            conflict_csv = (
+                b"vendor_name,invoice_ref,invoice_date,amount_due,payment_status,category,quantity,unit_rate\n"
+                b"Reupload Vendor Ltd,INV-C,2025-02-01,500,PAID,CONSULTING,1,500\n"
+                b"Reupload Vendor Ltd,INV-C,2025-02-01,500,OVERDUE,CONSULTING,1,200\n"
+            )
+            self.assertEqual(client.post("/invoices/upload", files={"file": ("conf.csv", conflict_csv)}, headers=headers).status_code, 400)
+
+            # 4. Contractless invoice-only vendor does NOT pollute gdpr_missing or anomalies
+            uncontracted_csv = b"vendor_name,invoice_date,amount_due,payment_status\nContractless Vendor LLC,2025-02-10,1200.0,PAID\n"
+            up_un = client.post("/invoices/upload", files={"file": ("un.csv", uncontracted_csv)}, headers=headers)
+            self.assertEqual(up_un.status_code, 200)
+
+            comp = client.get("/analytics/compliance", headers=headers)
+            self.assertEqual(comp.status_code, 200)
+            self.assertEqual(comp.json()["gdpr_compliant"], 1)
+            self.assertEqual(comp.json()["gdpr_missing"], 0)
+            # Live SQL Test Vendor (seeded by setUp with no contract) + Contractless Vendor LLC
+            self.assertEqual(comp.json()["uncontracted_vendors"], 2)
+
+            anom = client.get("/analytics/anomalies", headers=headers)
+            self.assertEqual(anom.status_code, 200)
+            self.assertEqual(anom.json(), [])
+
+            vlist = client.get("/analytics/vendors", headers=headers).json()
+            uncontracted_row = next(v for v in vlist if v["vendor_name"] == "Contractless Vendor LLC")
+            self.assertFalse(uncontracted_row["has_contract"])
+            self.assertIsNone(uncontracted_row["include_gdpr"])
+
+    def test_nan_inf_csv_blank_username_and_aggregate_cap_cost_overview(self):
+        class _AggMemStore:
+            def __init__(self):
+                self.docs: dict[str, tuple[str, dict]] = {}
+
+            def add_texts(self, texts, metadatas=None, ids=None):
+                for idx, txt in enumerate(texts):
+                    cid = ids[idx] if ids and idx < len(ids) else f"agg-{len(self.docs) + idx}"
+                    self.docs[cid] = (txt, metadatas[idx] if metadatas else {})
+
+            def get(self, include=None, where=None):
+                cids = [k for k, (_t, m) in self.docs.items() if not where or all(m.get(x) == y for x, y in where.items())]
+                return {"ids": cids, "documents": [self.docs[c][0] for c in cids], "metadatas": [self.docs[c][1] for c in cids]}
+
+            def delete(self, ids=None):
+                for cid in ids or []:
+                    self.docs.pop(cid, None)
+
+        with TestClient(app) as client:
+            blank_reg = client.post("/auth/register", json={"username": "   ", "password": "secure-password"})
+            self.assertEqual(blank_reg.status_code, 422)
+
+            reg = client.post("/auth/register", json={"username": "agg_admin", "password": "secure-password"})
+            self.assertEqual(reg.status_code, 201)
+            eng = create_engine(f"sqlite:///{self.db_path.as_posix()}")
+            with eng.begin() as conn:
+                from sqlalchemy import text as sql_text
+                conn.execute(sql_text("UPDATE users SET role = 'admin' WHERE username = 'agg_admin'"))
+            eng.dispose()
+            tok = client.post("/auth/login", json={"username": "agg_admin", "password": "secure-password"}).json()["access_token"]
+            headers = {"Authorization": f"Bearer {tok}"}
+
+            nan_csv = b"vendor_name,invoice_date,amount_due,payment_status\nNaN Vendor,2025-02-01,nan,PAID\n"
+            inf_csv = b"vendor_name,invoice_date,amount_due,payment_status,quantity\nInf Vendor,2025-02-01,100,PAID,inf\n"
+            self.assertEqual(client.post("/invoices/upload", files={"file": ("nan.csv", nan_csv)}, headers=headers).status_code, 400)
+            self.assertEqual(client.post("/invoices/upload", files={"file": ("inf.csv", inf_csv)}, headers=headers).status_code, 400)
+
+            contract_txt = (
+                b"CONSULTING AGREEMENT\n"
+                b"Effective as of January 1, 2025 through December 31, 2025.\n"
+                b"Monthly retainer of USD 15,000 per month.\n"
+                b"Total amount of compensation not to exceed USD 20,000.\n"
+            )
+            with patch("app.routes.ingest._get_vectorstore", return_value=_AggMemStore()):
+                ing = client.post(
+                    "/contracts/ingest",
+                    files={"file": ("agg.txt", contract_txt)},
+                    data={"vendor_name": "Aggregate Standard Corp", "currency": "USD"},
+                    headers=headers,
+                )
+            self.assertEqual(ing.status_code, 200, ing.text)
+
+            std_csv = (
+                b"vendor_name,invoice_date,amount_due,payment_status\n"
+                b"Aggregate Standard Corp,2025-02-10,15000,PAID\n"
+                b"Aggregate Standard Corp,2025-03-10,10000,OVERDUE\n"
+            )
+            up = client.post("/invoices/upload", files={"file": ("std.csv", std_csv)}, headers=headers)
+            self.assertEqual(up.status_code, 200, up.text)
+
+            ov = client.get("/analytics/cost-overview", headers=headers)
+            self.assertEqual(ov.status_code, 200)
+            agg_rows = [
+                r for r in ov.json()["monthly_vendor_records"]
+                if r["vendor_name"] == "Aggregate Standard Corp"
+            ]
+            self.assertEqual([r["month"] for r in agg_rows], ["2025-02", "2025-03"])
+            self.assertFalse(agg_rows[0]["is_breach"])
+            self.assertTrue(agg_rows[1]["is_breach"])
+            self.assertEqual(agg_rows[1]["excess"], 5000.0)
+
+            # Stepped contract starting on the 20th of a month must resolve Tier 1 (not fallback cap)
+            stepped_txt = (
+                b"MASTER SERVICE AGREEMENT\n"
+                b"Effective as of May 20, 2025, expiring on December 31, 2025.\n"
+                b"Monthly fee of USD 25,000 per month from May 20, 2025 through August 31, 2025, "
+                b"and monthly fee of USD 5,000 per month from September 1, 2025 through December 31, 2025.\n"
+            )
+            with patch("app.routes.ingest._get_vectorstore", return_value=_AggMemStore()):
+                ing_step = client.post(
+                    "/contracts/ingest",
+                    files={"file": ("step20.txt", stepped_txt)},
+                    data={"vendor_name": "LateMonth Stepped LLC", "currency": "USD"},
+                    headers=headers,
+                )
+            self.assertEqual(ing_step.status_code, 200, ing_step.text)
+
+            step_csv = (
+                b"vendor_name,invoice_date,amount_due,payment_status\n"
+                b"LateMonth Stepped LLC,2025-05-25,15000,PAID\n"
+            )
+            up_step = client.post("/invoices/upload", files={"file": ("step.csv", step_csv)}, headers=headers)
+            self.assertEqual(up_step.status_code, 200, up_step.text)
+
+            ov2 = client.get("/analytics/cost-overview", headers=headers)
+            self.assertEqual(ov2.status_code, 200)
+            step_rows = [
+                r for r in ov2.json()["monthly_vendor_records"]
+                if r["vendor_name"] == "LateMonth Stepped LLC"
+            ]
+            self.assertEqual(len(step_rows), 1)
+            self.assertEqual(step_rows[0]["monthly_cap"], 25000.0)
+            self.assertFalse(step_rows[0]["is_breach"])
+

@@ -15,7 +15,7 @@ from sqlalchemy.pool import NullPool
 
 from app.config import DATA_DIR, get_settings
 from app.core.auth import get_current_user
-from app.core.cap_compliance import _resolve_tier_cap
+from app.core.cap_compliance import _as_date, _resolve_tier_cap
 from app.core.obligation_engine import reconcile_contract_ledger
 
 router = APIRouter(tags=["System"])
@@ -165,25 +165,29 @@ def _query_vendors_with_ledger() -> list[dict[str, Any]]:
     merged: list[dict[str, Any]] = []
     for row in vendor_rows:
         vid = int(row["vendor_id"])
-        meta = _merge_vendor_contract_meta(vid, row["vendor_name"], sql_terms, file_contracts)
+        vname = str(row["vendor_name"])
+        meta = _merge_vendor_contract_meta(vid, vname, sql_terms, file_contracts)
+        has_contract = bool(meta)
+        gdpr_flag = meta.get("include_gdpr") if has_contract else None
         merged.append({
             "vendor_id": vid,
-            "vendor_name": row["vendor_name"],
+            "vendor_name": vname,
             "country": row["country"],
             "risk_tier": row["risk_tier"],
             "total_invoices": int(row["total_invoices"] or 0),
             "total_amount": round(float(row["total_amount"] or 0.0), 2),
             "overdue_count": int(row["overdue_count"] or 0),
+            "has_contract": has_contract,
             "contract_number": meta.get("contract_number", "Unknown"),
-            "contract_type": meta.get("contract_type", "normal"),
+            "contract_type": meta.get("contract_type", "uncontracted" if not has_contract else "normal"),
             "effective_date": meta.get("effective_date"),
             "expiry_date": meta.get("expiry_date"),
             "monthly_cap": meta.get("monthly_cap", 0),
             "currency": meta.get("currency", "INR"),
             "obligation_type": meta.get("obligation_type", "hard_cap"),
             "late_fee_pct": meta.get("late_fee_pct", 0),
-            "has_gdpr": meta.get("include_gdpr", True),
-            "include_gdpr": meta.get("include_gdpr", True),
+            "has_gdpr": gdpr_flag,
+            "include_gdpr": gdpr_flag,
             "filename": meta.get("filename", "Unknown"),
         })
     return merged
@@ -244,15 +248,17 @@ async def health_check():
 
 @router.get("/analytics/compliance")
 async def compliance_metrics(current_user: dict = Depends(get_current_user)):
-    """Return compliance metrics from live ledger vendors and contract terms."""
+    """Return compliance metrics from contracted ledger vendors (excluding contractless rows)."""
     contracts = _query_vendors_with_ledger()
-    total = len(contracts)
-    gdpr_ok = sum(1 for c in contracts if c.get("include_gdpr", True))
+    contracted = [c for c in contracts if c.get("has_contract") and c.get("include_gdpr") is not None]
+    total = len(contracted)
+    gdpr_ok = sum(1 for c in contracted if c.get("include_gdpr") is True)
     gdpr_missing = total - gdpr_ok
-    high_penalty = sum(1 for c in contracts if (c.get("late_fee_pct") or 0) > 10)
+    high_penalty = sum(1 for c in contracted if (c.get("late_fee_pct") or 0) > 10)
 
     return {
         "total_contracts": total,
+        "uncontracted_vendors": len(contracts) - total,
         "gdpr_compliant": gdpr_ok,
         "gdpr_missing": gdpr_missing,
         "high_penalty_count": high_penalty,
@@ -275,7 +281,7 @@ async def cost_anomalies(current_user: dict = Depends(get_current_user)):
         issues = []
         if (c.get("late_fee_pct") or 0) > 10:
             issues.append(f"High penalty: {c['late_fee_pct']}%")
-        if not c.get("include_gdpr", True):
+        if c.get("has_contract") and c.get("include_gdpr") is False:
             issues.append("Missing GDPR clause")
         if c.get("contract_type") == "low_cap":
             issues.append(f"Low monthly cap: {c.get('currency', 'INR')} {c['monthly_cap']:,}")
@@ -347,23 +353,29 @@ async def cost_overview(
                 eff = meta.get("effective_date")
                 exp = meta.get("expiry_date")
                 cap_val = meta.get("monthly_cap")
+                modifiers = meta.get("contract_modifiers") or {}
                 v_currency = str(meta.get("currency") or "INR")
-                if not eff or not exp or cap_val is None or float(cap_val) <= 0:
+                if not eff or not exp or (float(cap_val or 0.0) <= 0 and not modifiers.get("aggregate_cap")):
                     continue
-                eff_param = eff if is_sqlite else date.fromisoformat(str(eff)[:10])
-                exp_param = exp if is_sqlite else date.fromisoformat(str(exp)[:10])
+                try:
+                    eff_date_obj = date.fromisoformat(str(eff)[:10])
+                    exp_date_obj = date.fromisoformat(str(exp)[:10])
+                except ValueError:
+                    continue
+                eff_param = eff_date_obj.isoformat() if is_sqlite else eff_date_obj
+                exp_param = exp_date_obj.isoformat() if is_sqlite else exp_date_obj
                 contract_spec = {
                     "vendor_id": vid,
                     "vendor_name": vname,
                     "effective_date": eff,
                     "expiry_date": exp,
-                    "monthly_cap": float(cap_val),
+                    "monthly_cap": float(cap_val or 0.0),
                     "obligation_type": str(meta.get("obligation_type") or "hard_cap"),
-                    "contract_modifiers": meta.get("contract_modifiers") or {},
+                    "contract_modifiers": modifiers,
                     "cap_tiers": meta.get("cap_tiers") or [],
                 }
                 v_line_items = line_items_by_vendor.get(vid, [])
-                if v_line_items:
+                if v_line_items or modifiers.get("aggregate_cap"):
                     inv_rows = conn.execute(
                         text("""
                             SELECT invoice_id, vendor_id, invoice_date, amount_due
@@ -403,6 +415,7 @@ async def cost_overview(
                 agg_rows = conn.execute(
                     text(f"""
                         SELECT {month_expr} AS invoice_month,
+                               MIN(i.invoice_date) AS sample_date,
                                COUNT(*) AS invoice_count,
                                SUM(i.amount_due) AS monthly_invoiced
                         FROM invoices AS i
@@ -415,8 +428,8 @@ async def cost_overview(
                 ).mappings().all()
                 for arow in agg_rows:
                     month_str = str(arow["invoice_month"])
-                    month_mid = date.fromisoformat(f"{month_str}-15")
-                    eff_cap = _resolve_tier_cap(contract_spec, month_mid)
+                    sample_dt = _as_date(arow["sample_date"]) if arow.get("sample_date") else date.fromisoformat(f"{month_str}-15")
+                    eff_cap = _resolve_tier_cap(contract_spec, sample_dt)
                     monthly_invoiced = round(float(arow["monthly_invoiced"] or 0.0), 2)
                     excess = round(max(monthly_invoiced - eff_cap, 0.0), 2)
                     is_breach = excess > 0

@@ -101,6 +101,11 @@ async def approve_alias_and_resolve(
     ).mappings().first()
     if review_row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Review item not found.")
+    if str(review_row["status"]).upper() != "OPEN":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Review item is already resolved ({review_row['status']}).",
+        )
 
     vendor_row = (
         await db.execute(
@@ -161,9 +166,10 @@ async def approve_alias_and_resolve(
     rerun_response = None
     resolved_audit_id = None
     if body.rerun_query:
+        target_username = str(review_row["username"] or approver)
         rerun_response = await execute_and_log_query(
             clean_query=str(review_row["query_text"]),
-            username=approver,
+            username=target_username,
             db=db,
             enqueue_reviews=False,
         )
@@ -224,7 +230,7 @@ async def dismiss_review(
     """Mark an open review queue escalation as dismissed with an audit note."""
     existing = (
         await db.execute(
-            text("SELECT review_id, username FROM review_queue WHERE review_id = :rid"),
+            text("SELECT review_id, username, status FROM review_queue WHERE review_id = :rid"),
             {"rid": review_id},
         )
     ).mappings().first()
@@ -234,6 +240,11 @@ async def dismiss_review(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not permitted to dismiss another user's review escalation.",
+        )
+    if str(existing["status"]).upper() != "OPEN":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Review item is already resolved ({existing['status']}).",
         )
 
     now_iso = datetime.now(timezone.utc).isoformat()
