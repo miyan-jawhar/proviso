@@ -16,6 +16,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 from app.config import get_settings
+from app.core.database import dispose_db
 from app.core.persistence import ensure_persistence_schema
 from app.core.rate_limit import limiter
 from app.routes import auth, feedback, health, ingest, query, reviews
@@ -51,6 +52,7 @@ async def lifespan(app: FastAPI):
     logger.info(f"  Tracing: {'enabled' if settings.langchain_tracing_v2 else 'disabled'}")
     logger.info("=" * 60)
     yield
+    await dispose_db()
     logger.info("Application shutting down.")
 
 

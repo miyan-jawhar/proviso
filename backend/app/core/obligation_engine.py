@@ -115,6 +115,7 @@ def reconcile_contract_ledger(
     reconciled_breach_months = 0
 
     for month in sorted(month_totals):
+        prev_cumulative = cumulative_spend
         gross_invoiced = round(month_totals[month], 2)
         cumulative_spend = round(cumulative_spend + gross_invoiced, 2)
         tier_cap = _resolve_tier_cap(tier_spec, month_dates[month])
@@ -134,7 +135,7 @@ def reconcile_contract_ledger(
             if reconciled_excess > 0.0:
                 reasons.append("monthly_cap_exceeded")
             if aggregate_cap is not None and cumulative_spend > aggregate_cap:
-                agg_excess = round(cumulative_spend - aggregate_cap, 2)
+                agg_excess = round(cumulative_spend - max(prev_cumulative, aggregate_cap), 2)
                 reconciled_excess = max(reconciled_excess, agg_excess)
                 reasons.append("aggregate_cap_exceeded")
             is_breach = reconciled_excess > 0.0
@@ -260,9 +261,9 @@ def reconcile_contract_ledger(
             if reconciled_excess > 0.0:
                 reasons.append("line_item_policy_excess")
 
-            # 5. Cumulative / Lifetime Aggregate Ceiling
+            # 5. Cumulative / Lifetime Aggregate Ceiling (incremental month overage only)
             if aggregate_cap is not None and cumulative_spend > aggregate_cap:
-                agg_excess = round(cumulative_spend - aggregate_cap, 2)
+                agg_excess = round(cumulative_spend - max(prev_cumulative, aggregate_cap), 2)
                 reconciled_excess = max(reconciled_excess, agg_excess)
                 reasons.append("aggregate_cap_exceeded")
                 notes.append(

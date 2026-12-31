@@ -238,6 +238,27 @@ def match_vendor_from_inventory(
     return matched
 
 
+_NON_ENTITY_TOKENS = _GENERIC_SUBJECT_TOKENS | _QUERY_PREFIXES | {
+    "am", "been", "being", "can", "could", "did", "do", "does",
+    "had", "has", "may", "might", "must", "shall", "should",
+    "was", "were", "will", "would",
+}
+
+
+def has_explicit_vendor_subject(query: str) -> bool:
+    """Return True when the query names a vendor entity or numeric vendor ID."""
+    if re.search(r"\bvendor\s+(?:with\s+)?id\s*#?\s*\d+\b", query, re.IGNORECASE):
+        return True
+    for candidate in vendor_name_candidates(query):
+        upper = candidate.upper()
+        if upper in _IGNORED_NON_VENDOR_TOKENS or _DOCUMENT_REF_PATTERN.fullmatch(candidate):
+            continue
+        tokens = re.findall(r"[a-z0-9]+", candidate.lower())
+        if any(tok not in _NON_ENTITY_TOKENS and not tok.isdigit() for tok in tokens):
+            return True
+    return False
+
+
 def unmatched_reference_from_inventory(
     vendor_names: set[str], query: str, matched_vendor: str | None
 ) -> str | None:

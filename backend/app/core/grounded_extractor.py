@@ -137,7 +137,7 @@ def select_compensation_excerpts(
 def _extract_numbers_with_scale(text: str) -> list[float]:
     values: list[float] = []
     for match in re.finditer(
-        r"([0-9][0-9,]*(?:\.[0-9]+)?)(?!\s*%)(?:\s*(thousand|million|k|m))?",
+        r"([0-9][0-9,]*(?:\.[0-9]+)?)(?![0-9,]|\.\d)(?!\s*%)(?:\s*(thousand|million|k|m))?",
         text,
         re.IGNORECASE,
     ):

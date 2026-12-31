@@ -40,6 +40,15 @@ def init_db(settings=None):
     _session_factory = get_session_factory(_engine)
 
 
+async def dispose_db() -> None:
+    """Dispose the global async SQLAlchemy engine cleanly on app shutdown."""
+    global _engine, _session_factory
+    if _engine is not None:
+        await _engine.dispose()
+        _engine = None
+        _session_factory = None
+
+
 async def get_db():
     """FastAPI dependency: yields an async database session."""
     if _session_factory is None:

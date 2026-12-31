@@ -17,7 +17,7 @@ _CURRENCY_PREFIX = (
     r"(?:(?:INR|USD|GBP|EUR|AUD|CAD|CHF)\s+)?"
     r"(?P<curr>INR|USD|GBP|EUR|AUD|CAD|CHF|£|\$|€|₹|Rs\.?)"
 )
-_CAP_AMOUNT = r"(?P<num>[0-9][0-9,]*(?:\.[0-9]+)?)(?!\s*%)(?:\s*(?P<scale>thousand|million|k|m))?"
+_CAP_AMOUNT = r"(?P<num>[0-9][0-9,]*(?:\.[0-9]+)?)(?![0-9,]|\.\d)(?!\s*%)(?:\s*(?P<scale>thousand|million|k|m))?"
 
 MONTHLY_CAP_PATTERN = re.compile(
     rf"""
@@ -238,7 +238,8 @@ def extract_contract_dates(text: str) -> tuple[str | None, str | None]:
 
     exp_date: str | None = None
     exp_patterns = [
-        rf"(?:expir(?:ing|es)\s+on|expiration\s+date(?:\s+of)?|terminat(?:es|ing)\s+on|through|until)\s+({date_expr})",
+        rf"(?:expir(?:ing|es)\s+on|expiration\s+date(?:\s+of)?|terminat(?:es|ing)\s+on)\s+({date_expr})",
+        rf"\b(?:through|until)\s+({date_expr})",
     ]
     for pattern in exp_patterns:
         m = re.search(pattern, normalized, re.IGNORECASE)
@@ -348,8 +349,8 @@ def extract_contract_modifiers(text: str) -> dict[str, Any]:
     agg_match = re.search(
         r"(?:total\s+(?:amount\s+of\s+compensation|aggregate\s+fixed\s+fee)[^.\n]{0,80}?|"
         r"not\s+to\s+exceed\s+)"
-        r"(?:\$|USD|£|EUR|INR)\s*([0-9][0-9,]*(?:\.[0-9]+)?)"
-        r"(?!\s*(?:per\s+month|each\s+month|/\s*mo))",
+        r"(?:\$|USD|£|EUR|INR)\s*([0-9][0-9,]*(?:\.[0-9]+)?)(?![0-9,]|\.\d)"
+        r"(?!\s*(?:per\s+(?:calendar\s+|billing\s+)?month|each\s+(?:calendar\s+|billing\s+)?month|/\s*mo))",
         normalized,
         re.IGNORECASE,
     )
@@ -455,7 +456,21 @@ def extract_cap_period_bounds(
 
         next_q = re.search(r"\bfor\s+the\s+next\s+(\d+)\s+quarters\b|\bQ(\d+)\s*[-–]\s*Q(\d+)\b", tail, re.IGNORECASE)
         if next_q:
-            prior_q = 4 if next_q.group(1) else max(0, int(next_q.group(2)) - 1)
+            if next_q.group(1):
+                prior_matches = list(
+                    re.finditer(
+                        r"\bfor\s+the\s+first\s+(\d+)\s+quarters\b|\bQ1\s*[-–]\s*Q(\d+)\b",
+                        text[:match_start],
+                        re.IGNORECASE,
+                    )
+                )
+                prior_q = (
+                    int(prior_matches[-1].group(1) or prior_matches[-1].group(2))
+                    if prior_matches
+                    else 4
+                )
+            else:
+                prior_q = max(0, int(next_q.group(2)) - 1)
             span_q = int(next_q.group(1)) if next_q.group(1) else (int(next_q.group(3)) - prior_q)
             tier_start = _add_months(eff_dt, prior_q * 3)
             tier_end = expiry_date or (_add_months(tier_start, span_q * 3) - timedelta(days=1)).isoformat()
