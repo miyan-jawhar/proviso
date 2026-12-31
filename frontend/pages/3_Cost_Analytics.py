@@ -73,8 +73,16 @@ total_spend = float(scoped_totals.get("total_invoiced", 0.0))
 paid_total = float(scoped_totals.get("paid", 0.0))
 overdue_total = float(scoped_totals.get("overdue", 0.0))
 pending_total = float(scoped_totals.get("pending", 0.0))
+monthly_vendor = pd.DataFrame(monthly_vendor_raw)
+if not monthly_vendor.empty and "currency" in monthly_vendor.columns:
+    monthly_vendor = monthly_vendor[monthly_vendor["currency"] == selected_currency].copy()
 recon_summary = overview.get("reconciliation_summary", {})
-fp_eliminated_total = int(recon_summary.get("false_positives_eliminated") or 0)
+if not monthly_vendor.empty and "false_positive_prevented" in monthly_vendor.columns:
+    fp_eliminated_total = int(monthly_vendor["false_positive_prevented"].eq(True).sum())
+elif len(available_currencies) <= 1:
+    fp_eliminated_total = int(recon_summary.get("false_positives_eliminated") or 0)
+else:
+    fp_eliminated_total = 0
 
 unit_sym = currency_symbol(selected_currency)
 unit_label = selected_currency
@@ -139,9 +147,6 @@ st.markdown("---")
 # ── Contract Cap vs Actual Spend ──────────────────────────────────
 st.markdown("### 🔴 Contract Cap vs Actual Payments")
 
-monthly_vendor = pd.DataFrame(monthly_vendor_raw)
-if not monthly_vendor.empty and "currency" in monthly_vendor.columns:
-    monthly_vendor = monthly_vendor[monthly_vendor["currency"] == selected_currency].copy()
 avg_by_vendor = overview.get("average_invoice_by_vendor", {})
 
 if not monthly_vendor.empty:

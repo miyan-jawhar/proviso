@@ -59,19 +59,20 @@ if df.empty:
     st.stop()
 
 # ── KPI Row ────────────────────────────────────────────────────────
-total = len(df)
-
-# Handle both column names
 gdpr_col = "include_gdpr" if "include_gdpr" in df.columns else "has_gdpr"
 if gdpr_col in df.columns:
-    gdpr_missing = len(df[~df[gdpr_col].astype(bool)])
-    gdpr_ok = total - gdpr_missing
+    contracted_df = df[df[gdpr_col].notna()].copy()
+    total = len(contracted_df)
+    gdpr_ok = int(contracted_df[gdpr_col].astype(bool).sum())
+    gdpr_missing = total - gdpr_ok
 else:
+    contracted_df = df
+    total = len(df)
     gdpr_ok = total
     gdpr_missing = 0
 
 fee_col = "late_fee_pct" if "late_fee_pct" in df.columns else None
-high_penalty = len(df[df[fee_col] > 10]) if fee_col else 0
+high_penalty = int((df[fee_col].fillna(0) > 10).sum()) if fee_col else 0
 compliance_rate = round(gdpr_ok / total * 100, 1) if total else 0
 
 c1, c2, c3, c4 = st.columns(4)
@@ -169,10 +170,11 @@ st.markdown("### 🚨 Compliance Alerts")
 alerts = []
 for _, row in df.iterrows():
     issues = []
-    if gdpr_col in df.columns and row.get(gdpr_col) is False:
+    if gdpr_col in df.columns and pd.notna(row.get(gdpr_col)) and not bool(row.get(gdpr_col)):
         issues.append("❌ Missing GDPR Clause")
-    if fee_col and row.get(fee_col, 0) > 10:
-        issues.append(f"⚠️ High Penalty: {row[fee_col]}%")
+    fee_val = row.get(fee_col) if fee_col else None
+    if fee_col and pd.notna(fee_val) and float(fee_val) > 10:
+        issues.append(f"⚠️ High Penalty: {fee_val}%")
 
     if issues:
         alerts.append({

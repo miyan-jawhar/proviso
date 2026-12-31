@@ -133,7 +133,12 @@ with st.container(border=True):
             else "Contract dates unavailable"
         )
         st.caption(f"{contract.get('contract_number', '?')} · {term_str}")
-        st.caption(f"Indexed term: maximum monthly limit of {currency_sym}{monthly_cap:,.0f}.")
+        if not monthly.empty and "monthly_cap" in monthly.columns and monthly["monthly_cap"].nunique() > 1:
+            lo_cap = float(monthly["monthly_cap"].min())
+            hi_cap = float(monthly["monthly_cap"].max())
+            st.caption(f"Indexed term: monthly limits range from {currency_sym}{lo_cap:,.0f} to {currency_sym}{hi_cap:,.0f} (stepped/reconciled).")
+        else:
+            st.caption(f"Indexed term: maximum monthly limit of {currency_sym}{monthly_cap:,.0f}.")
     with computation:
         st.markdown("**2. Constrained computation**")
         st.write(f"{total_valid_invoices:,} contract-valid invoices")
@@ -160,9 +165,12 @@ if not monthly.empty:
             alt.Tooltip("invoice_count:Q", title="Invoices"),
         ],
     )
-    cap_rule = alt.Chart(pd.DataFrame({"monthly_cap": [monthly_cap]})).mark_rule(
-        color="#F2A900", strokeDash=[6, 4], size=2
-    ).encode(y="monthly_cap:Q")
+    cap_rule = alt.Chart(monthly).mark_line(
+        color="#F2A900", strokeDash=[6, 4], strokeWidth=2, point=True
+    ).encode(
+        x=alt.X("month:N", sort=None),
+        y="monthly_cap:Q",
+    )
     st.altair_chart(
         (bars + cap_rule).properties(height=360, title="Monthly invoice totals against the cited cap"),
         width="stretch",

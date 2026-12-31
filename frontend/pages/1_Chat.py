@@ -14,7 +14,11 @@ import requests
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from api_client import build_audit_alert_json, build_audit_brief_markdown  # noqa: E402
+from api_client import (  # noqa: E402
+    build_audit_alert_json,
+    build_audit_brief_markdown,
+    render_inline_login,
+)
 
 st.set_page_config(page_title="Chat — Proviso", page_icon="💬", layout="wide")
 
@@ -85,6 +89,9 @@ st.markdown("""
     <p>Ask about vendor contracts, compliance, payments, or cost anomalies</p>
 </div>
 """, unsafe_allow_html=True)
+
+if not render_inline_login("chat"):
+    st.stop()
 
 # ── 90-second demo path ────────────────────────────────────────────
 st.markdown("### 🎬 Evidence-gated demo")

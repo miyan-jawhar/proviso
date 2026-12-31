@@ -1,0 +1,613 @@
+{
+  "collection": "vendor_contracts",
+  "vector_count": 590,
+  "total_contracts": 50,
+  "passed": 50,
+  "failed": 0,
+  "pass_rate": 1.0,
+  "false_ambiguity_escalations": 0,
+  "manifest_sha256": "ebe2c1724b9288d4cd057b6e0f7ad6681a5178e39a26f93999e0c30ac36b90f2",
+  "cases": [
+    {
+      "vendor_id": 1,
+      "vendor_name": "Rodriguez, Figueroa and Sanchez",
+      "filename": "contract_001_Rodriguez_Figueroa_and_Sanchez.pdf",
+      "expected_cap_inr": 1826723,
+      "extracted_caps": [
+        1826723
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 2,
+      "vendor_name": "Doyle Ltd",
+      "filename": "contract_002_Doyle_Ltd.pdf",
+      "expected_cap_inr": 4758584,
+      "extracted_caps": [
+        4758584
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 3,
+      "vendor_name": "Mcclain, Miller and Henderson",
+      "filename": "contract_003_Mcclain_Miller_and_Henderson.pdf",
+      "expected_cap_inr": 456170,
+      "extracted_caps": [
+        456170
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 4,
+      "vendor_name": "Davis and Sons",
+      "filename": "contract_004_Davis_and_Sons.pdf",
+      "expected_cap_inr": 497458,
+      "extracted_caps": [
+        497458
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 5,
+      "vendor_name": "Guzman, Hoffman and Baldwin",
+      "filename": "contract_005_Guzman_Hoffman_and_Baldwin.pdf",
+      "expected_cap_inr": 1885185,
+      "extracted_caps": [
+        1885185
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 6,
+      "vendor_name": "Gardner, Robinson and Lawrence",
+      "filename": "contract_006_Gardner_Robinson_and_Lawrence.pdf",
+      "expected_cap_inr": 4175049,
+      "extracted_caps": [
+        4175049
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 7,
+      "vendor_name": "Blake and Sons",
+      "filename": "contract_007_Blake_and_Sons.pdf",
+      "expected_cap_inr": 2430342,
+      "extracted_caps": [
+        2430342
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 8,
+      "vendor_name": "Henderson, Ramirez and Lewis",
+      "filename": "contract_008_Henderson_Ramirez_and_Lewis.pdf",
+      "expected_cap_inr": 1094394,
+      "extracted_caps": [
+        1094394
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 9,
+      "vendor_name": "Garcia-James",
+      "filename": "contract_009_Garcia-James.pdf",
+      "expected_cap_inr": 4465051,
+      "extracted_caps": [
+        4465051
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 10,
+      "vendor_name": "Abbott-Munoz",
+      "filename": "contract_010_Abbott-Munoz.pdf",
+      "expected_cap_inr": 3472063,
+      "extracted_caps": [
+        3472063
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 11,
+      "vendor_name": "Blair PLC",
+      "filename": "contract_011_Blair_PLC.pdf",
+      "expected_cap_inr": 3346276,
+      "extracted_caps": [
+        3346276
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 12,
+      "vendor_name": "Dudley Group",
+      "filename": "contract_012_Dudley_Group.pdf",
+      "expected_cap_inr": 2039209,
+      "extracted_caps": [
+        2039209
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 13,
+      "vendor_name": "Arnold Ltd",
+      "filename": "contract_013_Arnold_Ltd.pdf",
+      "expected_cap_inr": 623797,
+      "extracted_caps": [
+        623797
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 14,
+      "vendor_name": "Mcclure, Ward and Lee",
+      "filename": "contract_014_Mcclure_Ward_and_Lee.pdf",
+      "expected_cap_inr": 991869,
+      "extracted_caps": [
+        991869
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 15,
+      "vendor_name": "Williams and Sons",
+      "filename": "contract_015_Williams_and_Sons.pdf",
+      "expected_cap_inr": 4582495,
+      "extracted_caps": [
+        4582495
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 16,
+      "vendor_name": "Galloway-Wyatt",
+      "filename": "contract_016_Galloway-Wyatt.pdf",
+      "expected_cap_inr": 979537,
+      "extracted_caps": [
+        979537
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 17,
+      "vendor_name": "James Group",
+      "filename": "contract_017_James_Group.pdf",
+      "expected_cap_inr": 1070097,
+      "extracted_caps": [
+        1070097
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 18,
+      "vendor_name": "Flowers, Martin and Kelly",
+      "filename": "contract_018_Flowers_Martin_and_Kelly.pdf",
+      "expected_cap_inr": 4016713,
+      "extracted_caps": [
+        4016713
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 19,
+      "vendor_name": "Adams, Zuniga and Wong",
+      "filename": "contract_019_Adams_Zuniga_and_Wong.pdf",
+      "expected_cap_inr": 3820092,
+      "extracted_caps": [
+        3820092
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 20,
+      "vendor_name": "Reid, Ferguson and Sanchez",
+      "filename": "contract_020_Reid_Ferguson_and_Sanchez.pdf",
+      "expected_cap_inr": 1338703,
+      "extracted_caps": [
+        1338703
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 21,
+      "vendor_name": "Gray-Mayo",
+      "filename": "contract_021_Gray-Mayo.pdf",
+      "expected_cap_inr": 3599817,
+      "extracted_caps": [
+        3599817
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 22,
+      "vendor_name": "Watts, Robinson and Nguyen",
+      "filename": "contract_022_Watts_Robinson_and_Nguyen.pdf",
+      "expected_cap_inr": 3011370,
+      "extracted_caps": [
+        3011370
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 23,
+      "vendor_name": "Perez Inc",
+      "filename": "contract_023_Perez_Inc.pdf",
+      "expected_cap_inr": 310430,
+      "extracted_caps": [
+        310430
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 24,
+      "vendor_name": "Morales-Jones",
+      "filename": "contract_024_Morales-Jones.pdf",
+      "expected_cap_inr": 1274255,
+      "extracted_caps": [
+        1274255
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 25,
+      "vendor_name": "Walter, Edwards and Rios",
+      "filename": "contract_025_Walter_Edwards_and_Rios.pdf",
+      "expected_cap_inr": 1855447,
+      "extracted_caps": [
+        1855447
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 26,
+      "vendor_name": "Wilkerson-Day",
+      "filename": "contract_026_Wilkerson-Day.pdf",
+      "expected_cap_inr": 802225,
+      "extracted_caps": [
+        802225
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 27,
+      "vendor_name": "Baker and Sons",
+      "filename": "contract_027_Baker_and_Sons.pdf",
+      "expected_cap_inr": 3501521,
+      "extracted_caps": [
+        3501521
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 28,
+      "vendor_name": "Hoffman, Baker and Richards",
+      "filename": "contract_028_Hoffman_Baker_and_Richards.pdf",
+      "expected_cap_inr": 2485896,
+      "extracted_caps": [
+        2485896
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 29,
+      "vendor_name": "Ross, Robinson and Bright",
+      "filename": "contract_029_Ross_Robinson_and_Bright.pdf",
+      "expected_cap_inr": 2738128,
+      "extracted_caps": [
+        2738128
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 30,
+      "vendor_name": "Snyder, Campos and Callahan",
+      "filename": "contract_030_Snyder_Campos_and_Callahan.pdf",
+      "expected_cap_inr": 3433147,
+      "extracted_caps": [
+        3433147
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 31,
+      "vendor_name": "Burton Ltd",
+      "filename": "contract_031_Burton_Ltd.pdf",
+      "expected_cap_inr": 2837091,
+      "extracted_caps": [
+        2837091
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 32,
+      "vendor_name": "Carlson-Cruz",
+      "filename": "contract_032_Carlson-Cruz.pdf",
+      "expected_cap_inr": 2691231,
+      "extracted_caps": [
+        2691231
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 33,
+      "vendor_name": "Ferrell, Rice and Maddox",
+      "filename": "contract_033_Ferrell_Rice_and_Maddox.pdf",
+      "expected_cap_inr": 4160737,
+      "extracted_caps": [
+        4160737
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 34,
+      "vendor_name": "Frazier Inc",
+      "filename": "contract_034_Frazier_Inc.pdf",
+      "expected_cap_inr": 514187,
+      "extracted_caps": [
+        514187
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 35,
+      "vendor_name": "Dyer, Potter and Mack",
+      "filename": "contract_035_Dyer_Potter_and_Mack.pdf",
+      "expected_cap_inr": 1545432,
+      "extracted_caps": [
+        1545432
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 36,
+      "vendor_name": "Rodriguez-Graham",
+      "filename": "contract_036_Rodriguez-Graham.pdf",
+      "expected_cap_inr": 2109271,
+      "extracted_caps": [
+        2109271
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 37,
+      "vendor_name": "Smith-Bowen",
+      "filename": "contract_037_Smith-Bowen.pdf",
+      "expected_cap_inr": 2263140,
+      "extracted_caps": [
+        2263140
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 38,
+      "vendor_name": "Baker, Mason and White",
+      "filename": "contract_038_Baker_Mason_and_White.pdf",
+      "expected_cap_inr": 1923474,
+      "extracted_caps": [
+        1923474
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 39,
+      "vendor_name": "Harrell LLC",
+      "filename": "contract_039_Harrell_LLC.pdf",
+      "expected_cap_inr": 317776,
+      "extracted_caps": [
+        317776
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 40,
+      "vendor_name": "Romero, Gonzalez and Brooks",
+      "filename": "contract_040_Romero_Gonzalez_and_Brooks.pdf",
+      "expected_cap_inr": 1110927,
+      "extracted_caps": [
+        1110927
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 41,
+      "vendor_name": "Ryan PLC",
+      "filename": "contract_041_Ryan_PLC.pdf",
+      "expected_cap_inr": 2546689,
+      "extracted_caps": [
+        2546689
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 42,
+      "vendor_name": "George Group",
+      "filename": "contract_042_George_Group.pdf",
+      "expected_cap_inr": 443557,
+      "extracted_caps": [
+        443557
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 43,
+      "vendor_name": "Rodriguez LLC",
+      "filename": "contract_043_Rodriguez_LLC.pdf",
+      "expected_cap_inr": 4955457,
+      "extracted_caps": [
+        4955457
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 44,
+      "vendor_name": "Allen-Allen",
+      "filename": "contract_044_Allen-Allen.pdf",
+      "expected_cap_inr": 4275458,
+      "extracted_caps": [
+        4275458
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 45,
+      "vendor_name": "Arroyo, Miller and Tucker",
+      "filename": "contract_045_Arroyo_Miller_and_Tucker.pdf",
+      "expected_cap_inr": 1149977,
+      "extracted_caps": [
+        1149977
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 6,
+      "passed": true
+    },
+    {
+      "vendor_id": 46,
+      "vendor_name": "Spence PLC",
+      "filename": "contract_046_Spence_PLC.pdf",
+      "expected_cap_inr": 2439961,
+      "extracted_caps": [
+        2439961
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 47,
+      "vendor_name": "Anderson Group",
+      "filename": "contract_047_Anderson_Group.pdf",
+      "expected_cap_inr": 4408456,
+      "extracted_caps": [
+        4408456
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 48,
+      "vendor_name": "Martin, Rose and Obrien",
+      "filename": "contract_048_Martin_Rose_and_Obrien.pdf",
+      "expected_cap_inr": 4501196,
+      "extracted_caps": [
+        4501196
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 49,
+      "vendor_name": "Hickman Ltd",
+      "filename": "contract_049_Hickman_Ltd.pdf",
+      "expected_cap_inr": 2789547,
+      "extracted_caps": [
+        2789547
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    },
+    {
+      "vendor_id": 50,
+      "vendor_name": "Harris, Collins and Carney",
+      "filename": "contract_050_Harris_Collins_and_Carney.pdf",
+      "expected_cap_inr": 4420752,
+      "extracted_caps": [
+        4420752
+      ],
+      "escalation_codes": [],
+      "cited_chunk_count": 7,
+      "passed": true
+    }
+  ],
+  "timestamp": "20261231T145420Z"
+}

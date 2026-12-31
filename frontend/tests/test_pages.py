@@ -193,6 +193,8 @@ def test_all_pages_render_and_respect_currency_and_hitl():
     assert "₹" not in proof_metrics.get("Largest monthly excess", "")
     info_blob = "\n".join(el.value for el in proof_at.info)
     assert "Line-item algebra prevented 1 false-positive" in info_blob
+    caption_blob = "\n".join(el.value for el in proof_at.caption)
+    assert "monthly limits range from $10,000 to $12,500 (stepped/reconciled)." in caption_blob
 
 
 def test_cost_analytics_mixed_currency_scopes_separately():
@@ -251,11 +253,96 @@ def test_cost_analytics_mixed_currency_scopes_separately():
         at.run()
         assert not at.exception
         assert any("without unscaled cross-currency addition" in el.value for el in at.info)
-        # Switch currency selector from INR to USD and confirm USD metric is 12,500 (never 512,500)
+        # Switch currency selector from INR to USD and confirm USD metrics scope independently (never 512,500)
+        assert {m.label: m.value for m in at.metric}.get("False Positives Prevented") == "0"
         at.selectbox[0].set_value("USD").run()
         assert not at.exception
         metrics = {m.label: m.value for m in at.metric}
         assert metrics.get("Total Invoiced (USD)") == "$12,500"
+        assert metrics.get("False Positives Prevented") == "1"
+
+
+def test_chat_requires_login_when_unauthenticated_and_dashboard_handles_uncontracted():
+    # Unauthenticated 1_Chat.py must block with inline login and make zero backend calls
+    def _only_health_get(url: str, **kwargs):
+        if url.endswith("/health"):
+            return _mock_get(url, **kwargs)
+        raise AssertionError(f"Unexpected API GET while unauthenticated: {url}")
+
+    unauth_chat = AppTest.from_file(str(PAGES_DIR / "1_Chat.py"), default_timeout=20)
+    with patch("requests.get", side_effect=_only_health_get), \
+         patch("requests.post", side_effect=AssertionError("Unexpected API POST while unauthenticated")):
+        unauth_chat.run()
+    assert not unauth_chat.exception
+    assert len(unauth_chat.text_input) >= 2
+
+    # 2_Risk_Dashboard.py must handle uncontracted vendors (include_gdpr=None, monthly_cap=None) cleanly
+    def _uncontracted_dash_get(url: str, **kwargs):
+        if url.endswith("/analytics/vendors"):
+            return _FakeResponse([
+                {
+                    "vendor_id": 1,
+                    "vendor_name": "Contractless Vendor",
+                    "has_contract": False,
+                    "invoice_count": 2,
+                    "total_invoiced": 2500.0,
+                    "overdue_count": 0,
+                    "contract_number": None,
+                    "contract_type": "uncontracted",
+                    "effective_date": None,
+                    "expiry_date": None,
+                    "monthly_cap": None,
+                    "currency": "USD",
+                    "obligation_type": None,
+                    "late_fee_pct": None,
+                    "include_gdpr": None,
+                    "has_gdpr": None,
+                    "filename": None,
+                },
+                {
+                    "vendor_id": 2,
+                    "vendor_name": "Contracted Vendor",
+                    "has_contract": True,
+                    "invoice_count": 1,
+                    "total_invoiced": 5000.0,
+                    "overdue_count": 0,
+                    "contract_number": "UPL-002",
+                    "contract_type": "uploaded",
+                    "effective_date": "2025-01-01",
+                    "expiry_date": "2025-12-31",
+                    "monthly_cap": 10000.0,
+                    "currency": "USD",
+                    "obligation_type": "fixed_retainer",
+                    "late_fee_pct": 1.5,
+                    "include_gdpr": False,
+                    "has_gdpr": False,
+                    "filename": "c2.txt",
+                },
+            ])
+        return _mock_get(url, **kwargs)
+
+    dash_at = AppTest.from_file(str(PAGES_DIR / "2_Risk_Dashboard.py"), default_timeout=20)
+    dash_at.session_state["auth_token"] = "test-access-token"
+    dash_at.session_state["username"] = "admin"
+    dash_at.session_state["user_role"] = "admin"
+    with patch("requests.get", side_effect=_uncontracted_dash_get):
+        dash_at.run()
+    assert not dash_at.exception
+    dash_metrics = {m.label: m.value for m in dash_at.metric}
+    assert dash_metrics.get("GDPR Compliant") == "0/1"
+    assert dash_metrics.get("GDPR Compliant", "") != "1/2"
+
+    # 4_XAI_Explorer.py GDPR "Missing" filter must exclude uncontracted (include_gdpr=None) vendors
+    xai_at = AppTest.from_file(str(PAGES_DIR / "4_XAI_Explorer.py"), default_timeout=20)
+    xai_at.session_state["auth_token"] = "test-access-token"
+    xai_at.session_state["username"] = "admin"
+    xai_at.session_state["user_role"] = "admin"
+    with patch("requests.get", side_effect=_uncontracted_dash_get):
+        xai_at.run()
+        gdpr_sel = next(s for s in xai_at.selectbox if s.label == "GDPR Status")
+        gdpr_sel.set_value("Missing").run()
+    assert not xai_at.exception
+    assert any("Showing 1 of 2 contracts" in c.value for c in xai_at.caption)
 
 
 def test_live_fastapi_unmocked_ui_pages():

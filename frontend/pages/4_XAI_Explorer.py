@@ -151,9 +151,9 @@ with tab2:
 
         filtered = df[df["contract_type"].isin(type_filter)]
         if gdpr_filter == "Compliant":
-            filtered = filtered[filtered["include_gdpr"].astype(bool)]
+            filtered = filtered[filtered["include_gdpr"].eq(True)]
         elif gdpr_filter == "Missing":
-            filtered = filtered[~filtered["include_gdpr"].astype(bool)]
+            filtered = filtered[filtered["include_gdpr"].eq(False)]
         if risk_filter and "risk_tier" in df.columns:
             filtered = filtered[filtered["risk_tier"].isin(risk_filter)]
 
@@ -167,7 +167,7 @@ with tab2:
             hide_index=True,
             column_config={
                 "monthly_cap": st.column_config.NumberColumn("Monthly Cap", format="%,.0f"),
-                "late_fee_pct": st.column_config.NumberColumn("Late Fee %", format="%d%%"),
+                "late_fee_pct": st.column_config.NumberColumn("Late Fee %", format="%.1f%%"),
                 "include_gdpr": st.column_config.CheckboxColumn("GDPR"),
             }
         )
