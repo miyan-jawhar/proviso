@@ -132,7 +132,7 @@ def main() -> int:
         },
         "limitations": [
             "The variants are hand-authored synthetic probes, not a representative sample of enterprise master-data quality.",
-            "The current policy intentionally favors safe escalation over fuzzy matching; approved alias resolution requires a governed alias registry that Proviso does not yet implement.",
+            "The pre-retrieval entity gate intentionally escalates unapproved variants to the HITL review queue (`vendor_aliases`) rather than fuzzy-matching automatically.",
             "This evaluates entity binding before semantic retrieval and does not measure downstream retrieval quality.",
         ],
     })

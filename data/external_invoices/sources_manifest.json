@@ -1,0 +1,44 @@
+[
+  {
+    "file": "azure_sample_invoice.pdf",
+    "url": "https://raw.githubusercontent.com/ssukhpinder/AzureOpenAI/main/samples/Azure.OpenAI.DocumentIntelligence/sample-document/sample-invoice.pdf",
+    "source": "ssukhpinder/AzureOpenAI DocumentIntelligence",
+    "bytes": 104430
+  },
+  {
+    "file": "excid3_receipts_invoice.pdf",
+    "url": "https://raw.githubusercontent.com/excid3/receipts/master/examples/invoice.pdf",
+    "source": "excid3/receipts example invoice",
+    "bytes": 28385
+  },
+  {
+    "file": "gautam_ORDER_HENRIK-VIBSKOV-_2023-07-31_13372792.pdf",
+    "url": "https://raw.githubusercontent.com/gautam132002/invoice-pdf-data-extraction/main/inp_pdf/ORDER_HENRIK-VIBSKOV-_2023-07-31_13372792.pdf",
+    "source": "gautam132002/invoice-pdf-data-extraction",
+    "bytes": 303307
+  },
+  {
+    "file": "gautam_ORDER_Lauren-Manoogian_2023-10-06_13769226.pdf",
+    "url": "https://raw.githubusercontent.com/gautam132002/invoice-pdf-data-extraction/main/inp_pdf/ORDER_Lauren-Manoogian_2023-10-06_13769226.pdf",
+    "source": "gautam132002/invoice-pdf-data-extraction",
+    "bytes": 213508
+  },
+  {
+    "file": "gautam_ORDER_MOTHER-Denim_2023-07-15_13765510.pdf",
+    "url": "https://raw.githubusercontent.com/gautam132002/invoice-pdf-data-extraction/main/inp_pdf/ORDER_MOTHER-Denim_2023-07-15_13765510.pdf",
+    "source": "gautam132002/invoice-pdf-data-extraction",
+    "bytes": 96658
+  },
+  {
+    "file": "gautam_ORDER_Tibi_2023-07-31_13755432.pdf",
+    "url": "https://raw.githubusercontent.com/gautam132002/invoice-pdf-data-extraction/main/inp_pdf/ORDER_Tibi_2023-07-31_13755432.pdf",
+    "source": "gautam132002/invoice-pdf-data-extraction",
+    "bytes": 99999
+  },
+  {
+    "file": "invoicenet_scan_1.pdf",
+    "url": "https://raw.githubusercontent.com/RijunLiao/InvoiceNet/main/1.jpg",
+    "source": "RijunLiao/InvoiceNet scanned sample",
+    "bytes": 243533
+  }
+]

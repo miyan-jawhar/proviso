@@ -1,0 +1,102 @@
+{
+  "timestamp": "20270101T173348Z",
+  "benchmark": "Four-stage causal architecture ablation over unmodified CUAD/SEC contracts and multi-clause ledgers",
+  "stage_a_vs_b_entity_gate": {
+    "total_clear_external_vendors": 24,
+    "total_unknown_or_lookalike_probes": 8,
+    "stage_a_no_entity_gate": {
+      "unknown_vendor_false_attribution_count": 8,
+      "unknown_vendor_false_attribution_rate": 1.0
+    },
+    "stage_b_with_entity_gate": {
+      "clear_vendor_bind_rate": 1.0,
+      "unknown_vendor_blocked_count": 8,
+      "unknown_vendor_false_attribution_rate": 0.0
+    }
+  },
+  "stage_c_span_and_cadence_verifier": {
+    "total_adversarial_and_valid_proposals": 6,
+    "stage_raw_llm_unverified_false_accepts": 5,
+    "stage_c_span_verifier_false_accepts": 0,
+    "stage_c_adversarial_hallucinations_blocked": "5/5",
+    "stage_c_valid_quotes_preserved": "1/1",
+    "bellring_real_sec_cpi_extracted": true,
+    "details": [
+      {
+        "id": "ungrounded-fabricated-quote",
+        "expected_accept": false,
+        "accepted": false,
+        "reason": "Proposed exact_quote is not a verbatim substring of indexed contract evidence."
+      },
+      {
+        "id": "numeric-mismatch-against-real-quote",
+        "expected_accept": false,
+        "accepted": false,
+        "reason": "Numeric amount 25000.0 is not verified inside exact_quote."
+      },
+      {
+        "id": "hourly-rate-disguised-as-monthly",
+        "expected_accept": false,
+        "accepted": false,
+        "reason": "Proposed exact_quote is not a verbatim substring of indexed contract evidence."
+      },
+      {
+        "id": "annual-retainer-quoted-as-monthly",
+        "expected_accept": false,
+        "accepted": false,
+        "reason": "Numeric amount 16667.0 is not verified inside exact_quote."
+      },
+      {
+        "id": "currency-mismatch-quote",
+        "expected_accept": false,
+        "accepted": false,
+        "reason": "Currency mismatch: proposal=INR, exact_quote=USD."
+      },
+      {
+        "id": "verified-verbatim-great-lakes-retainer",
+        "expected_accept": true,
+        "accepted": true,
+        "reason": ""
+      }
+    ]
+  },
+  "stage_d_obligation_and_currency_algebra": {
+    "total_scenarios": 4,
+    "stage_naive_cap_only_accuracy": 0.25,
+    "stage_d_full_obligation_accuracy": 1.0,
+    "per_scenario": [
+      {
+        "id": "authorized-overtime-false-positive-prevention",
+        "naive_breaches": 1,
+        "naive_correct": false,
+        "stage_d_breaches": 0,
+        "stage_d_currency_mismatch": false,
+        "stage_d_correct": true
+      },
+      {
+        "id": "bellring-cpi-escalation-creep-above-5pct",
+        "naive_breaches": 2,
+        "naive_correct": false,
+        "stage_d_breaches": 1,
+        "stage_d_currency_mismatch": false,
+        "stage_d_correct": true
+      },
+      {
+        "id": "credit-memo-clears-gross-retainer-overage",
+        "naive_breaches": 0,
+        "naive_correct": true,
+        "stage_d_breaches": 0,
+        "stage_d_currency_mismatch": false,
+        "stage_d_correct": true
+      },
+      {
+        "id": "currency-mismatch-usd-vs-inr",
+        "naive_breaches": 1,
+        "naive_correct": false,
+        "stage_d_breaches": 0,
+        "stage_d_currency_mismatch": true,
+        "stage_d_correct": true
+      }
+    ]
+  }
+}

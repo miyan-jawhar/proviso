@@ -41,12 +41,15 @@ For a contract-cap question, execution follows a sequential evidence-dependency 
    proposes JSON + an exact substring quote verified deterministically against retrieved
    Chroma chunks (`ungrounded_extraction` gate on mismatch).
 3. Finance builds a read-only, dialect-aware monthly aggregation (or `CASE` SQL
-   over disjoint stepped tiers) and, when `invoice_line_items` exist, runs
-   `obligation_engine.py` to separate authorized overtime, expenses, milestones/deposits,
-   multi-recipient payouts, and cumulative lifetime ceilings before flagging excess.
+   over disjoint stepped tiers), verifies contract-vs-invoice currency equality
+   (`currency_mismatch` gate), and runs `obligation_engine.py` over `invoice_line_items`
+   to enforce authorized overtime, expenses, milestones/deposits, multi-recipient
+   payouts, annual CPI escalation caps, auto-renewal cutoff windows, and SLA/credit-memo
+   netting before flagging excess.
 4. Risk Synthesizer compiles legal and financial evidence into a structured
    `risk_scorecard` (`overall_severity`, `risk_dimensions`, `recommended_actions`),
-   distinguishing unverified modifier variances from reconciled line-item compliance.
+   distinguishing unverified modifier variances, CPI escalation violations, and renewal
+   notice exposures from reconciled line-item compliance.
 5. The final report persists to `query_audit_logs`, and blocking escalations enqueue
    into `review_queue` so analysts can approve aliases and trigger one-click re-audits.
 
@@ -59,7 +62,9 @@ external amendment/email/side letter is asserted.
 - **Contracts:** 50 synthetic PDFs ingested into persistent local Chroma, plus
   self-service PDF/TXT uploads persisted to SQL `contract_terms` and Chroma
   off the ASGI event loop.
-- **Ledger:** synthetic vendors, invoices, and `contract_terms` in `data/enterprise_ledger.db`.
+- **Ledger:** synthetic vendors, invoices, and `contract_terms` in `data/enterprise_ledger.db`,
+  extended via CSV (`POST /invoices/upload`) or arithmetically reconciled PDF
+  invoice ingestion (`POST /invoices/ingest-pdf`).
 - **Application state:** `users`, `feedback`, rotated `refresh_tokens` (JTI
   revocation), and `query_audit_logs` live in the same relational database.
 - **Feedback:** chat ratings are submitted to the protected API and can be

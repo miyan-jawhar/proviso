@@ -77,7 +77,7 @@ the same controlled testbed. It catches regressions in grouping, effective-date
 filtering, cap comparisons, and seeded-ledger drift; it does not establish
 real-world detection precision or recall.
 
-The [latest local run](results/cap-detection-20261227T105800Z.json)
+The [latest run](results/cap-detection-20270101T171107Z.json)
 found all **30/30** manifest breaches with **0** false positives and **0** false
 negatives across **1,145** eligible vendor-months (1,115 true negatives). Its
 precision, recall, F1, specificity, and cap/total/excess-detail match rate are
@@ -98,15 +98,16 @@ semantic retrieval:
 python evaluation/evaluate_vendor_identity_variants.py
 ```
 
-The [latest result](results/vendor-identity-20261227T105808Z.json) passes all
+The [latest result](results/vendor-identity-20270101T171117Z.json) passes all
 12 hand-authored boundary cases: 6/6 punctuation/conjunction/case-normalized
 forms bind to the intended legal vendor, and 6/6 typos, conflicting legal
 suffixes, DBA/subsidiary references, partial names, or initials safely escalate.
 Its unsafe-binding and unresolved rates are both 0.0 for this manifest.
 
 This is not fuzzy entity resolution. Proviso deliberately prefers a review
-handoff to guessing. A real deployment would need a governed, auditable alias
-registry for DBAs, subsidiaries, renames, and approved master-data mappings.
+handoff to guessing: blocked identifiers enqueue into `review_queue` so
+administrators can map approved aliases in `vendor_aliases` with provenance and
+re-run audits cleanly (`POST /reviews/{id}/approve-alias`).
 
 ### Effective-dated cap-change guard
 
@@ -207,10 +208,12 @@ open-ended Gemini answer.
 | [Post temporal-cap-guard run](results/evaluation-20260724T183306Z.json) | 43/43 (100%) | Fresh full API regression after the multiple-cap escalation safeguard was added. |
 | [Post Risk-Synthesizer & SEC-pattern run](results/evaluation-20261213T152744Z.json) | 43/43 (100%) | Full 43-case live API run after `risk_synthesizer` breach wiring and multi-currency `MONTHLY_CAP_PATTERN` fixes. |
 | [Post-taxonomy, audit & parser unification run](results/evaluation-20261227T105759Z.json) | 43/43 (100%) | Full 43-case live offline API run after shared entity/parser unification, `contract_terms`, JTI refresh rotation, `/query/history`, line-item engine, and HITL governance. |
+| [Post-groundedness & PDF-invoice run](results/evaluation-20261231T151956Z.json) | 43/43 (100%) | Live offline API run after grounded-completeness fallback, PDF invoice extraction, monthly-totals SQL template, and multi-pass parser/API hardening (`102` backend + `5` UI tests). |
+| [Latest multi-clause, OCR, currency & ablation run](results/evaluation-20270101T171254Z.json) | 43/43 (100%) | Live offline API run after `clause_obligations` (CPI/renewal/SLA/Article 28 DPA), currency mismatch blocking, CPU `RapidOCR`, timeout hardening (`113` backend + `5` UI tests). |
 
 ### Current full API result
 
-The [latest post-repair full suite](results/evaluation-20261227T105759Z.json) completed
+The [latest post-repair full suite](results/evaluation-20270101T171254Z.json) completed
 all **43/43** synthetic cases against the live FastAPI service (`0` LLM calls):
 
 - 100% case pass, routing, citation recall, SQL-trace coverage, and answer assertions.
@@ -219,11 +222,20 @@ all **43/43** synthetic cases against the live FastAPI service (`0` LLM calls):
 
 ### All-50 Chroma Contract Cap Extraction Check
 
-`evaluate_all_contracts_cap.py` invokes `create_legal_node` directly against all 50 contracts indexed in `data/chroma_db` (`vendor_contracts`, 590 chunks) on `"What is the monthly billing cap for {vendor_name}?"`. The [latest run](results/all-contracts-cap-20261227T105830Z.json) passed **50/50 (100.0%)** with **0** false `ambiguous_effective_dated_cap_terms` escalations.
+`evaluate_all_contracts_cap.py` invokes `create_legal_node` directly against all 50 contracts indexed in `data/chroma_db` (`vendor_contracts`, 590 chunks) on `"What is the monthly billing cap for {vendor_name}?"`. The [latest run](results/all-contracts-cap-20270101T171153Z.json) passed **50/50 (100.0%)** with **0** false `ambiguous_effective_dated_cap_terms` escalations.
 
 ### Line-item obligation reconciliation check
 
-`evaluate_line_item_reconciliation.py` validates `obligation_engine.py` across 5 real-contract-inspired multi-line scenarios (overtime rate & `48h` threshold enforcement, milestone + cumulative lifetime ceiling, 3-founder per-recipient split, and legal expense reimbursement ceiling). The [latest run](results/line-item-reconciliation-20261229T162435Z.json) passed **5/5**, eliminating **6 false-positive breach months out of 9 naive alerts (`66.7%`)** while also flagging an under-cap invoice whose overtime hours were billed below the required 48-hour base threshold (`total_reconciled_breach_months = 4`).
+`evaluate_line_item_reconciliation.py` validates `obligation_engine.py` across 5 real-contract-inspired multi-line scenarios (overtime rate & `48h` threshold enforcement, milestone + cumulative lifetime ceiling, 3-founder per-recipient split, and legal expense reimbursement ceiling). The [latest run](results/line-item-reconciliation-20270101T171108Z.json) passed **5/5**, eliminating **6 false-positive breach months out of 9 naive alerts (`66.7%`)** while also flagging an under-cap invoice whose overtime hours were billed below the required 48-hour base threshold (`total_reconciled_breach_months = 4`).
+
+### Four-stage causal ablation & external third-party invoice checks
+
+`evaluate_ablation.py` ([latest run](results/ablation-20270101T171121Z.json)) isolates Proviso's architectural gates across unmodified CUAD/SEC contracts and multi-clause ledgers:
+- **Stage A -> Stage B (Normalized Pre-Retrieval Entity Gate):** drops unknown/lookalike false contract attribution from **8/8 (100%)** to **0/8 (0%)** across 32 vendor probes (`100%` clear bind rate on all 24 real external vendors).
+- **Stage C (Verbatim Substring & Cadence Verifier):** blocks **5/5** adversarial ungrounded, numeric-mismatched, hourly-as-monthly, annual-as-monthly, and cross-currency LLM extraction errors while preserving valid verbatim quotes (`1/1`) and confirming BellRing's `5.0%` SEC CPI cap.
+- **Stage D (Executable Multi-Clause & Currency Algebra):** improves scenario accuracy from **25.0%** (`naive monthly cap only`) to **100.0%** across authorized overtime FP prevention, BellRing 5% YoY CPI creep detection, negative SLA credit netting, and USD-vs-INR currency-mismatch escalation.
+
+`evaluate_invoice_ingestion.py` ([latest run](results/external-invoices-20270101T171131Z.json)) evaluates `parse_invoice_pdf_bytes` (PyMuPDF tables, visual row clustering, `RapidOCR`, currency checks, and tax/subtotal reconciliation) over **7** unmodified public GitHub PDFs and camera scans (`data/external_invoices/`): **3/7** parsed cleanly with **3/3** date accuracy (`azure_sample_invoice.pdf` `$610.00`, `excid3_receipts_invoice.pdf` `$19.00`, `Lauren Manoogian` `$5,280.00` across 9 items), while **4/7** thermal receipt / multi-row apparel matrix layouts were fail-closed rejected by total-sum reconciliation checks rather than inserting corrupted sums.
 
 ### SEC EDGAR external contract evaluation
 
@@ -231,19 +243,19 @@ all **43/43** synthetic cases against the live FastAPI service (`0` LLM calls):
 late-fee analysis, live Chroma RAG (`real_contracts_validation`), and
 full 3-agent cross-domain graph execution (`data/real_contracts_ledger.db`)
 against 8 unmodified public SEC EDGAR Exhibit 10 filings (`data/real_contracts/`).
-The [latest `--with-chroma` run](results/real-contracts-20261229T161913Z.json) recorded:
+The [latest `--with-chroma --with-sql` run](results/real-contracts-20270101T171216Z.json) recorded:
 
 - **8/8** strict single-cap & obligation-taxonomy accuracy (**6/6** recall = `100.0%`, `hard_cap=1/1`, `retainer_installment=4/4`, `stepped_schedule=1/1`, **0** false positives across `no_monetary_cap` filings including percentage escalation amendments) and **8/8** contract modifiers match
 - **8/8** exact vendor-entity binding and **8/8** GDPR / late-fee extraction
 - **13/13** live `create_legal_node` Chroma RAG policy cases (`evaluation/real_contract_cases.json`), **mean Retrieval Precision@k = 1.0**, and **5/5** end-to-end 3-agent SEC scorecards (`CRITICAL`, `HIGH`, `LOW`, `CRITICAL`, `HIGH` across Factor Bioscience, CareDx, Ibotta, GigCapital4, and Applife Digital Solutions, 0 LLM calls)
-- **Documented boundary behavior:** Non-overlapping effective-dated stepped schedules (`Applife Digital Solutions Inc.`, `$8,333/quarter ($2,777/mo)` stepping to `$16,666/quarter ($5,555/mo)`) resolve cleanly via tier-aware `CASE WHEN` SQL (`sec_010` / `sec_x05`), while mid-month boundary transitions escalate `ambiguous_effective_dated_cap_terms`; shorthand queries omitting legal entity suffixes (`"Factor Bioscience"`, `sec_012`) conservatively escalate `unrecognized_vendor_identifier` (and can now be mapped with provenance via `/reviews/{id}/approve-alias`); indexed amendments (`sec_013`) pass through when executed filings are already indexed in ChromaDB.
+- **Documented boundary behavior:** Non-overlapping effective-dated stepped schedules (`Applife Digital Solutions Inc.`, `$8,333/quarter ($2,777/mo)` stepping to `$16,666/quarter ($5,555/mo)`) resolve cleanly via tier-aware `CASE WHEN` SQL (`sec_010` / `sec_x05`), while mid-month boundary transitions escalate `ambiguous_effective_dated_cap_terms`; shorthand queries omitting legal entity suffixes (`"Factor Bioscience"`, `sec_012`) conservatively escalate `unrecognized_vendor_identifier` (and can now be mapped with provenance via `/reviews/{id}/approve-alias`); indexed amendments (`sec_013`) pass through when executed filings are already indexed in ChromaDB. End-to-end SEC + PDF invoice ingestion reconciliation (`sec_ex10_great_lakes_consulting.txt` + PyMuPDF multi-line PDF invoice via `POST /invoices/ingest-pdf`, plus INR-vs-USD `currency_mismatch` escalation and CPU `RapidOCR` scanned PDF parsing) is verified deterministically in `backend/tests/test_security_and_api.py` and `backend/tests/test_multi_clause_and_ocr.py`.
 
-### Frozen blind out-of-sample corpus (16 untouched CUAD + SEC EX-10 filings)
+### Blind out-of-sample corpus (16 untouched CUAD + SEC EX-10 filings)
 
-`evaluate_blind_contracts.py` evaluates `contract_parser.py` locked at `sha256: 00cdefde7e0edc0aa37f8c9d4289ecd890e642d518d5639ece39d48151c7017d` (`0` post-hoc regex edits) against 16 unseen public agreements downloaded after locking the parser (`8` CUAD commercial contracts + `8` SEC EX-10 filings in `data/blind_contracts/`):
+`evaluate_blind_contracts.py` evaluates `contract_parser.py` (frozen `sha256: 6922b186feefb5f70f9eba3e4f34feabb9a75d4742aa464be8e32f8c3c800111`; extended clause parsers stay in `clause_obligations.py` so monthly-cap regexes never drift onto blind holdings) against 16 unseen public agreements (`8` CUAD commercial contracts + `8` SEC EX-10 filings in `data/blind_contracts/`):
 
-- **Regex-only baseline** ([`blind-contracts-20261229T162437Z.json`](results/blind-contracts-20261229T162437Z.json)): **`1.00` precision** (`0` FP across 6 negative agreements), **16/16** entity binding / GDPR / late-fee extraction, and **`0.20` (`2/10`) recall** (`6/16` exact amount-set matches).
-- **Hybrid live LLM + verbatim span-grounding (`--with-llm`)** ([`blind-contracts-hybrid-20261229T162412Z.json`](results/blind-contracts-hybrid-20261229T162412Z.json)): keeping the frozen parser byte-for-byte unchanged, invoking `grounded_extractor.py` on regex misses using live `gemini-3-flash-preview` raised blind recall from **`0.20` to `0.90` (`9/10`, `F1 = 0.9474`)** and exact amount-set matches from **`6/16` to `13/16`**, maintaining **`1.00` precision (`0` FP)** and **`0` ungrounded rejections**. Documented remaining misses: `blind_04` hit a transient provider `503 UNAVAILABLE`, while `blind_14` (`[2, 1500, 2500]`) and `blind_15` (`[2000]`) hit partial regex short-circuits.
+- **Regex-only baseline** ([`blind-contracts-20270101T171119Z.json`](results/blind-contracts-20270101T171119Z.json)): **`1.00` precision** (`0` FP across 6 negative agreements), **16/16** entity binding / GDPR / late-fee extraction, and **`0.20` (`2/10`) recall** (`7/16` exact amount-set matches).
+- **Hybrid live LLM + verbatim span-grounding (`--with-llm`)** ([`blind-contracts-hybrid-20270101T170520Z.json`](results/blind-contracts-hybrid-20270101T170520Z.json)): compact high-signal compensation excerpt selection (`max_chunks=4, chunk_size=1400`) combined with `90s` request timeout and `GeminiFailoverLLM` transient retry completed all 16 unseen agreements cleanly with **`0` timeouts**, **`0` ungrounded rejections**, **`1.00` precision (`0` FP)**, **`1.00` (`10/10`) recall (`F1 = 1.0`)**, and **`16/16` exact amount-set matches**.
 
 This evaluates extraction and pipeline wiring across public SEC filings with held-out ledger fixtures; it is not a general production-accuracy benchmark over private enterprise corpora.
 

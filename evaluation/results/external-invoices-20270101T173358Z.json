@@ -1,0 +1,86 @@
+{
+  "timestamp": "20270101T173358Z",
+  "dataset": "7 unmodified public external third-party sample invoices & scans",
+  "total_documents": 7,
+  "parsed_documents": 3,
+  "supported_service_and_ocr_invoices": "2/3",
+  "supported_exact_total_and_date_rate": 0.6667,
+  "date_matches_among_parsed": "3/3",
+  "documented_out_of_scope_layouts": 4,
+  "results": [
+    {
+      "file": "azure_sample_invoice.pdf",
+      "source": "ssukhpinder/AzureOpenAI",
+      "layout": "commercial_tax_and_prior_balance",
+      "status": "parsed",
+      "extraction_mode": "embedded_text_and_tables",
+      "extracted_vendor": "CONTOSO LTD.",
+      "extracted_date": "2019-11-15",
+      "extracted_currency": "USD",
+      "extracted_total": 610.0,
+      "item_count": 1,
+      "date_match": true,
+      "total_match": true
+    },
+    {
+      "file": "excid3_receipts_invoice.pdf",
+      "source": "excid3/receipts",
+      "layout": "saas_subscription_columns",
+      "status": "parsed",
+      "extraction_mode": "embedded_text_and_tables",
+      "extracted_vendor": "Example, LLC",
+      "extracted_date": "2026-09-21",
+      "extracted_currency": "USD",
+      "extracted_total": 19.0,
+      "item_count": 1,
+      "date_match": true,
+      "total_match": true
+    },
+    {
+      "file": "invoicenet_scan_1.pdf",
+      "source": "RijunLiao/InvoiceNet (SROIE scan)",
+      "layout": "scanned_thermal_receipt_ocr",
+      "status": "rejected",
+      "error": "Extracted line items sum (5.27) does not reconcile to stated invoice total (87.80).",
+      "honest_limitation_note": "Unexpected parse failure on supported invoice layout"
+    },
+    {
+      "file": "gautam_ORDER_HENRIK-VIBSKOV-_2023-07-31_13372792.pdf",
+      "source": "gautam132002/invoice-pdf-data-extraction",
+      "layout": "multi_row_wholesale_size_matrix",
+      "status": "rejected",
+      "error": "Extracted line items sum (844.00) does not reconcile to stated invoice total (1,234.00).",
+      "honest_limitation_note": "Expected fail-closed rejection on wrapped multi-row wholesale size matrices"
+    },
+    {
+      "file": "gautam_ORDER_Lauren-Manoogian_2023-10-06_13769226.pdf",
+      "source": "gautam132002/invoice-pdf-data-extraction",
+      "layout": "multi_row_wholesale_size_matrix",
+      "status": "parsed",
+      "extraction_mode": "embedded_text_and_tables",
+      "extracted_vendor": "Lauren Manoogian",
+      "extracted_date": "2023-03-04",
+      "extracted_currency": "USD",
+      "extracted_total": 5280.0,
+      "item_count": 9,
+      "date_match": true,
+      "total_match": true
+    },
+    {
+      "file": "gautam_ORDER_MOTHER-Denim_2023-07-15_13765510.pdf",
+      "source": "gautam132002/invoice-pdf-data-extraction",
+      "layout": "multi_row_wholesale_size_matrix",
+      "status": "rejected",
+      "error": "Extracted line items sum (950.00) does not reconcile to stated invoice total (2,990.00).",
+      "honest_limitation_note": "Expected fail-closed rejection on wrapped multi-row wholesale size matrices"
+    },
+    {
+      "file": "gautam_ORDER_Tibi_2023-07-31_13755432.pdf",
+      "source": "gautam132002/invoice-pdf-data-extraction",
+      "layout": "multi_row_wholesale_size_matrix",
+      "status": "rejected",
+      "error": "Extracted line items sum (1,414.00) does not reconcile to stated invoice total (2,424.00).",
+      "honest_limitation_note": "Expected fail-closed rejection on wrapped multi-row wholesale size matrices"
+    }
+  ]
+}
