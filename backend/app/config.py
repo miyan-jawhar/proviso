@@ -48,6 +48,12 @@ class Settings(BaseSettings):
         default="gemini-3.5-flash",
         description="Fallback Gemini model for temporary provider overloads",
     )
+    llm_timeout_seconds: int = Field(
+        default=90,
+        ge=10,
+        le=300,
+        description="Request timeout in seconds for external LLM calls",
+    )
     openai_api_key: str = Field(default="", description="OpenAI API key")
     openai_model: str = Field(default="gpt-4o", description="OpenAI model name")
     ollama_base_url: str = Field(default="http://localhost:11434")

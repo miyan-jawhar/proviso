@@ -251,8 +251,7 @@ def extract_contract_dates(text: str) -> tuple[str | None, str | None]:
     if eff_date and not exp_date:
         dur_match = re.search(
             r"\b(?:remains\s+in\s+force\s+for|for\s+a\s+(?:term|period)\s+of\s+|term\s+of(?:\s+the\s+agreement)?\s+(?:shall\s+be\s+)?(?:for\s+)?(?:a\s+period\s+of\s+)?)"
-            r"(?:\w+\s*\()?"
-            r"(\d+)\s*(months?|years?)\b",
+            r"(?:[A-Za-z]+\s+)?\(?\s*(\d+)\s*\)?\s*(months?|years?)\b",
             normalized,
             re.IGNORECASE,
         )
@@ -346,18 +345,21 @@ def extract_contract_modifiers(text: str) -> dict[str, Any]:
         modifiers["overtime_hours_threshold"] = int(overtime_match.group(1))
         modifiers["overtime_hourly_rate"] = float(overtime_match.group(2).replace(",", ""))
 
-    agg_match = re.search(
+    for agg_match in re.finditer(
         r"(?:total\s+(?:amount\s+of\s+compensation|aggregate\s+fixed\s+fee)[^.\n]{0,80}?|"
         r"not\s+to\s+exceed\s+)"
         r"(?:\$|USD|£|EUR|INR)\s*([0-9][0-9,]*(?:\.[0-9]+)?)(?![0-9,]|\.\d)"
         r"(?!\s*(?:per\s+(?:calendar\s+|billing\s+)?month|each\s+(?:calendar\s+|billing\s+)?month|/\s*mo))",
         normalized,
         re.IGNORECASE,
-    )
-    if agg_match:
+    ):
+        preceding = normalized[max(0, agg_match.start() - 50) : agg_match.start()]
+        if re.search(r"\b(?:start-up\s+costs?|reimburs\w*|expenses?|office\s+space)\s*(?:of|in\s+an\s+amount)?\s*$", preceding, re.IGNORECASE):
+            continue
         agg_val = float(agg_match.group(1).replace(",", ""))
         if agg_val >= 1000:
             modifiers["aggregate_cap"] = int(round(agg_val))
+            break
 
     milestone_match = re.search(
         r"additional\s+one[-\s]time\s+payment\s+of\s+(?:\$|USD|£|EUR|INR)?\s*([0-9][0-9,]*(?:\.[0-9]+)?)",

@@ -111,6 +111,7 @@ async def ensure_persistence_schema(settings=None) -> None:
                         vendor_id INTEGER NOT NULL,
                         invoice_date DATE NOT NULL,
                         amount_due FLOAT NOT NULL,
+                        currency VARCHAR(10),
                         payment_status VARCHAR(20) NOT NULL
                     )
                 """))
@@ -167,6 +168,7 @@ async def ensure_persistence_schema(settings=None) -> None:
                         quantity FLOAT NOT NULL DEFAULT 1.0,
                         unit_rate FLOAT NOT NULL DEFAULT 0.0,
                         amount FLOAT NOT NULL,
+                        currency VARCHAR(10),
                         recipient_name VARCHAR(255)
                     )
                 """))
@@ -218,6 +220,14 @@ async def ensure_persistence_schema(settings=None) -> None:
                     row["name"]
                     for row in (await connection.execute(text("PRAGMA table_info(feedback)"))).mappings()
                 }
+                invoice_columns = {
+                    row["name"]
+                    for row in (await connection.execute(text("PRAGMA table_info(invoices)"))).mappings()
+                }
+                line_item_columns = {
+                    row["name"]
+                    for row in (await connection.execute(text("PRAGMA table_info(invoice_line_items)"))).mappings()
+                }
                 if "is_active" not in user_columns:
                     await connection.execute(text(
                         "ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1"
@@ -225,6 +235,14 @@ async def ensure_persistence_schema(settings=None) -> None:
                 if "username" not in feedback_columns:
                     await connection.execute(text(
                         "ALTER TABLE feedback ADD COLUMN username VARCHAR(100)"
+                    ))
+                if "currency" not in invoice_columns:
+                    await connection.execute(text(
+                        "ALTER TABLE invoices ADD COLUMN currency VARCHAR(10)"
+                    ))
+                if "currency" not in line_item_columns:
+                    await connection.execute(text(
+                        "ALTER TABLE invoice_line_items ADD COLUMN currency VARCHAR(10)"
                     ))
             else:
                 await connection.execute(text("""
@@ -262,6 +280,7 @@ async def ensure_persistence_schema(settings=None) -> None:
                         vendor_id INTEGER NOT NULL REFERENCES vendors(vendor_id),
                         invoice_date DATE NOT NULL,
                         amount_due FLOAT NOT NULL,
+                        currency VARCHAR(10),
                         payment_status VARCHAR(20) NOT NULL
                     )
                 """))
@@ -318,6 +337,7 @@ async def ensure_persistence_schema(settings=None) -> None:
                         quantity FLOAT NOT NULL DEFAULT 1.0,
                         unit_rate FLOAT NOT NULL DEFAULT 0.0,
                         amount FLOAT NOT NULL,
+                        currency VARCHAR(10),
                         recipient_name VARCHAR(255)
                     )
                 """))
@@ -366,6 +386,12 @@ async def ensure_persistence_schema(settings=None) -> None:
                 ))
                 await connection.execute(text(
                     "ALTER TABLE feedback ADD COLUMN IF NOT EXISTS username VARCHAR(100)"
+                ))
+                await connection.execute(text(
+                    "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS currency VARCHAR(10)"
+                ))
+                await connection.execute(text(
+                    "ALTER TABLE invoice_line_items ADD COLUMN IF NOT EXISTS currency VARCHAR(10)"
                 ))
                 await _ensure_postgres_readonly_role(connection, settings)
 
@@ -447,3 +473,27 @@ async def bump_inventory_version_async(connection, timestamp_iso: str) -> int:
         {"val": str(next_version), "ts": timestamp_iso},
     )
     return next_version
+
+
+def table_has_column(conn, dialect: str, table_name: str, column_name: str) -> bool:
+    """Safely inspect whether a schema column exists without breaking unmigrated fixtures."""
+    if table_name not in {"invoices", "invoice_line_items"}:
+        return False
+    try:
+        if dialect == "sqlite":
+            cols = {
+                str(r["name"])
+                for r in conn.execute(text(f"PRAGMA table_info({table_name})")).mappings()
+            }
+            return column_name in cols
+        row = conn.execute(
+            text(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_schema = current_schema() "
+                "AND table_name = :tname AND column_name = :cname LIMIT 1"
+            ),
+            {"tname": table_name, "cname": column_name},
+        ).first()
+        return row is not None
+    except Exception:
+        return False

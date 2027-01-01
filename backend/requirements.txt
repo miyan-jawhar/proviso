@@ -35,8 +35,9 @@ chromadb>=1.0
 # ── Embeddings ─────────────────────────────────────
 sentence-transformers>=3.0
 
-# ── PDF Processing ─────────────────────────────────
+# ── PDF Processing & OCR ────────────────────────────
 pymupdf>=1.24
+rapidocr-onnxruntime>=1.2.3
 
 # ── Data Generation ────────────────────────────────
 faker>=28.0

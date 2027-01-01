@@ -51,7 +51,7 @@ Return ONLY valid JSON matching ONE of these shapes:
 Strict Rules:
 - Return {"found": false} if the contract ONLY states hourly rates (e.g. "$400/hr"), unit prices, annual lump sums/salaries without an explicit monthly dollar amount, percentage-only fees, or expense pass-throughs without a fixed monthly fee/cap.
 - Never divide an annual amount by 12 or compute implied numbers that are not explicitly written.
-- Every exact_quote MUST appear verbatim in the provided excerpts and explicitly contain the numeric amount and monthly cadence.
+- Every exact_quote MUST appear verbatim in the provided excerpts and explicitly contain the numeric amount and monthly cadence (or verbatim schedule table rows under a monthly header such as "Consulting Fee Per Month: Months 1-18 $47,917").
 """
 
 _NON_MONTHLY_UNIT_RE = re.compile(
@@ -97,14 +97,49 @@ def _normalize_ws(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
+_STEPPED_SCHEDULE_CUE_RE = re.compile(
+    r"\b(?:consulting\s+fee\s+per\s+month|per\s+month\s+consulting\s+fee|"
+    r"following\s+schedule|months?\s+\d+\s*[-–]\s*\d+|months?\s+\d+\s+through\s+\d+|"
+    r"first\s+\d+\s+quarters|next\s+\d+\s+quarters)\b",
+    re.IGNORECASE,
+)
+
+
+def has_unparsed_monthly_clauses(full_text: str, extracted_amounts: set[int]) -> bool:
+    """Detect when partial regex extraction missed additional stepped monthly schedule tiers."""
+    if not full_text:
+        return False
+    if not extracted_amounts:
+        return True
+    if not _STEPPED_SCHEDULE_CUE_RE.search(full_text):
+        return False
+
+    excerpts = select_compensation_excerpts(full_text)
+    schedule_numbers: set[int] = set()
+    for chunk in excerpts:
+        for cue in _STEPPED_SCHEDULE_CUE_RE.finditer(chunk):
+            window = chunk[max(0, cue.start() - 100) : min(len(chunk), cue.end() + 260)]
+            for money_match in re.finditer(
+                r"(?:USD|\$|GBP|EUR|INR|£|€|₹)\s*([0-9][0-9,]*(?:\.[0-9]+)?)(?![0-9,]|\.\d)"
+                r"(?!\s*(?:%|per\s+quarter|each\s+quarter|quarterly))",
+                window,
+                re.IGNORECASE,
+            ):
+                val = int(round(float(money_match.group(1).replace(",", ""))))
+                if val >= 100:
+                    schedule_numbers.add(val)
+
+    return len(schedule_numbers) >= 2 and bool(schedule_numbers - extracted_amounts)
+
+
 def select_compensation_excerpts(
     full_text: str,
     *,
-    chunk_size: int = 1800,
-    overlap: int = 250,
-    max_chunks: int = 8,
+    chunk_size: int = 1400,
+    overlap: int = 200,
+    max_chunks: int = 4,
 ) -> list[str]:
-    """Select the highest-signal compensation/payment excerpts from long legal texts."""
+    """Select compact, highest-signal compensation/payment excerpts from long legal texts."""
     cleaned = full_text.strip()
     if not cleaned:
         return []
@@ -120,17 +155,26 @@ def select_compensation_excerpts(
         kw_hits = len(_COMP_KEYWORD_RE.findall(chunk))
         month_hits = len(_MONTHLY_CADENCE_RE.findall(chunk))
         money_hits = len(re.findall(r"(?:USD|\$|INR|EUR|GBP)\s*[0-9][0-9,]+", chunk, re.I))
-        score = month_hits * 5 + money_hits * 3 + kw_hits
+        co_occurrence_bonus = 10 if (month_hits > 0 and money_hits > 0) else 0
+        score = month_hits * 6 + money_hits * 4 + kw_hits + co_occurrence_bonus
         windows.append((score, idx, chunk))
         if pos + chunk_size >= len(cleaned):
             break
         pos += step
         idx += 1
 
-    # Always keep lead header chunk (index 0) for effective dates + vendor context, plus top scoring windows
-    top_scored = sorted(windows, key=lambda x: (-x[0], x[1]))[:max_chunks]
+    # Reserve lead preamble snippet only when header is outside scored compensation blocks
+    scored_slots = max(max_chunks - 1, 1)
+    top_scored = sorted(windows, key=lambda x: (-x[0], x[1]))[:scored_slots]
     chosen_indices = {w[1] for w in top_scored if w[0] > 0} | {0}
-    ordered = [w[2] for w in windows if w[1] in chosen_indices]
+    ordered: list[str] = []
+    for _score, w_idx, w_chunk in windows:
+        if w_idx not in chosen_indices:
+            continue
+        if w_idx == 0 and w_idx not in {w[1] for w in top_scored if w[0] > 0}:
+            ordered.append(w_chunk[:800])
+        else:
+            ordered.append(w_chunk)
     return ordered[:max_chunks]
 
 
