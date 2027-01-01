@@ -17,6 +17,7 @@ from app.config import DATA_DIR, get_settings
 from app.core.auth import get_current_user
 from app.core.cap_compliance import _as_date, _resolve_tier_cap
 from app.core.obligation_engine import reconcile_contract_ledger
+from app.core.persistence import table_has_column
 
 router = APIRouter(tags=["System"])
 
@@ -79,12 +80,17 @@ def _load_sql_contract_terms(conn) -> dict[int, dict[str, Any]]:
     return result
 
 
-def _load_sql_line_items(conn) -> dict[int, list[dict[str, Any]]]:
+def _load_sql_line_items(conn, dialect: str) -> dict[int, list[dict[str, Any]]]:
     """Read structured invoice_line_items by vendor_id; degrade cleanly if absent."""
     try:
-        rows = conn.execute(text("""
+        curr_sel = (
+            ", currency"
+            if table_has_column(conn, dialect, "invoice_line_items", "currency")
+            else ""
+        )
+        rows = conn.execute(text(f"""
             SELECT invoice_id, vendor_id, invoice_date, category,
-                   quantity, unit_rate, amount, recipient_name
+                   quantity, unit_rate, amount{curr_sel}, recipient_name
             FROM invoice_line_items
             ORDER BY invoice_date, line_id
         """)).mappings().all()
@@ -93,6 +99,7 @@ def _load_sql_line_items(conn) -> dict[int, list[dict[str, Any]]]:
 
     grouped: dict[int, list[dict[str, Any]]] = {}
     for row in rows:
+        item_curr = str(row.get("currency") or "").strip().upper() or None
         grouped.setdefault(int(row["vendor_id"]), []).append({
             "invoice_id": int(row["invoice_id"]),
             "vendor_id": int(row["vendor_id"]),
@@ -101,6 +108,7 @@ def _load_sql_line_items(conn) -> dict[int, list[dict[str, Any]]]:
             "quantity": float(row["quantity"] or 1.0),
             "unit_rate": float(row["unit_rate"] or 0.0),
             "amount": float(row["amount"] or 0.0),
+            "currency": item_curr,
             "recipient_name": row["recipient_name"] or "",
         })
     return grouped
@@ -316,7 +324,17 @@ async def cost_overview(
     try:
         with engine.connect() as conn:
             sql_terms = _load_sql_contract_terms(conn)
-            line_items_by_vendor = _load_sql_line_items(conn)
+            line_items_by_vendor = _load_sql_line_items(conn, engine.dialect.name)
+            has_inv_curr = table_has_column(conn, engine.dialect.name, "invoices", "currency")
+            inv_curr_expr = "COALESCE(NULLIF(UPPER(TRIM(i.currency)), ''), '')"
+            inv_curr_select = (
+                f"{inv_curr_expr} AS invoice_currency"
+                if has_inv_curr
+                else "'' AS invoice_currency"
+            )
+            inv_curr_group = f", {inv_curr_expr}" if has_inv_curr else ""
+            inv_curr_extra = f", {inv_curr_select}" if has_inv_curr else ""
+            inv_curr_row_sel = ", i.currency" if has_inv_curr else ""
             vendors_rows = conn.execute(
                 text("SELECT vendor_id, vendor_name FROM vendors ORDER BY vendor_id")
             ).mappings().all()
@@ -325,23 +343,24 @@ async def cost_overview(
                 vid = int(vrow["vendor_id"])
                 vname = str(vrow["vendor_name"])
                 meta = _merge_vendor_contract_meta(vid, vname, sql_terms, file_contracts)
-                vendor_currency[vid] = str(meta.get("currency") or "INR")
+                vendor_currency[vid] = str(meta.get("currency") or "INR").strip().upper() or "INR"
 
-            status_rows = conn.execute(text("""
-                SELECT i.vendor_id, i.payment_status, COALESCE(SUM(i.amount_due), 0) AS total_amount
+            status_rows = conn.execute(text(f"""
+                SELECT i.vendor_id, i.payment_status, {inv_curr_select}, COALESCE(SUM(i.amount_due), 0) AS total_amount
                 FROM invoices AS i
-                GROUP BY i.vendor_id, i.payment_status
+                GROUP BY i.vendor_id, i.payment_status{inv_curr_group}
             """)).mappings().all()
 
             monthly_rows = conn.execute(text(f"""
-                SELECT {month_expr} AS month, i.vendor_id, i.payment_status, SUM(i.amount_due) AS amount_due
+                SELECT {month_expr} AS month, i.vendor_id, i.payment_status, {inv_curr_select}, SUM(i.amount_due) AS amount_due
                 FROM invoices AS i
-                GROUP BY {month_expr}, i.vendor_id, i.payment_status
+                GROUP BY {month_expr}, i.vendor_id, i.payment_status{inv_curr_group}
                 ORDER BY month
             """)).mappings().all()
 
             # Aggregate monthly totals per contract-valid vendor strictly in SQL
             monthly_records: list[dict[str, Any]] = []
+            currency_mismatches: list[dict[str, Any]] = []
             naive_breach_months_total = 0
             reconciled_breach_months_total = 0
             false_positives_eliminated_total = 0
@@ -354,8 +373,16 @@ async def cost_overview(
                 exp = meta.get("expiry_date")
                 cap_val = meta.get("monthly_cap")
                 modifiers = meta.get("contract_modifiers") or {}
-                v_currency = str(meta.get("currency") or "INR")
-                if not eff or not exp or (float(cap_val or 0.0) <= 0 and not modifiers.get("aggregate_cap")):
+                v_currency = str(meta.get("currency") or "INR").strip().upper() or "INR"
+                if (
+                    not eff
+                    or not exp
+                    or (
+                        float(cap_val or 0.0) <= 0
+                        and not modifiers.get("aggregate_cap")
+                        and not modifiers.get("escalation_cap_pct")
+                    )
+                ):
                     continue
                 try:
                     eff_date_obj = date.fromisoformat(str(eff)[:10])
@@ -370,15 +397,16 @@ async def cost_overview(
                     "effective_date": eff,
                     "expiry_date": exp,
                     "monthly_cap": float(cap_val or 0.0),
+                    "currency": v_currency,
                     "obligation_type": str(meta.get("obligation_type") or "hard_cap"),
                     "contract_modifiers": modifiers,
                     "cap_tiers": meta.get("cap_tiers") or [],
                 }
                 v_line_items = line_items_by_vendor.get(vid, [])
-                if v_line_items or modifiers.get("aggregate_cap"):
+                if v_line_items or modifiers.get("aggregate_cap") or modifiers.get("escalation_cap_pct"):
                     inv_rows = conn.execute(
-                        text("""
-                            SELECT invoice_id, vendor_id, invoice_date, amount_due
+                        text(f"""
+                            SELECT invoice_id, vendor_id, invoice_date, amount_due{inv_curr_row_sel.replace('i.', '')}
                             FROM invoices
                             WHERE vendor_id = :vid
                               AND invoice_date BETWEEN :eff AND :exp
@@ -391,6 +419,14 @@ async def cost_overview(
                         [dict(r) for r in inv_rows],
                         v_line_items,
                     )
+                    if recon.get("currency_mismatch"):
+                        currency_mismatches.append({
+                            "vendor_id": vid,
+                            "vendor_name": vname,
+                            "contract_currency": recon.get("contract_currency"),
+                            "mismatched_currencies": recon.get("mismatched_currencies", []),
+                        })
+                        continue
                     naive_breach_months_total += recon["naive_breach_months"]
                     reconciled_breach_months_total += recon["reconciled_breach_months"]
                     false_positives_eliminated_total += recon["false_positives_eliminated"]
@@ -411,6 +447,29 @@ async def cost_overview(
                             "is_breach": rec["is_breach"],
                         })
                     continue
+
+                if has_inv_curr:
+                    inv_currs = conn.execute(
+                        text("""
+                            SELECT DISTINCT UPPER(TRIM(i.currency))
+                            FROM invoices AS i
+                            WHERE i.vendor_id = :vid
+                              AND i.invoice_date BETWEEN :eff AND :exp
+                              AND i.currency IS NOT NULL AND TRIM(i.currency) != ''
+                        """),
+                        {"vid": vid, "eff": eff_param, "exp": exp_param},
+                    ).fetchall()
+                    mismatched_currs = sorted(
+                        {str(r[0]) for r in inv_currs if r and r[0] and str(r[0]) != v_currency}
+                    )
+                    if mismatched_currs:
+                        currency_mismatches.append({
+                            "vendor_id": vid,
+                            "vendor_name": vname,
+                            "contract_currency": v_currency,
+                            "mismatched_currencies": mismatched_currs,
+                        })
+                        continue
 
                 agg_rows = conn.execute(
                     text(f"""
@@ -452,17 +511,17 @@ async def cost_overview(
                         "is_breach": is_breach,
                     })
 
-            dup_rows = conn.execute(text("""
-                SELECT v.vendor_id, v.vendor_name, i.invoice_date, i.amount_due, COUNT(*) AS occurrences
+            dup_rows = conn.execute(text(f"""
+                SELECT v.vendor_id, v.vendor_name, i.invoice_date, i.amount_due{inv_curr_extra}, COUNT(*) AS occurrences
                 FROM invoices AS i
                 JOIN vendors AS v ON v.vendor_id = i.vendor_id
-                GROUP BY v.vendor_id, v.vendor_name, i.invoice_date, i.amount_due
+                GROUP BY v.vendor_id, v.vendor_name, i.invoice_date, i.amount_due{inv_curr_group}
                 HAVING COUNT(*) > 1
                 ORDER BY occurrences DESC, i.invoice_date DESC
             """)).mappings().all()
 
-            sample_rows = conn.execute(text("""
-                SELECT v.vendor_id, v.vendor_name, i.invoice_date, i.amount_due, i.payment_status
+            sample_rows = conn.execute(text(f"""
+                SELECT v.vendor_id, v.vendor_name, i.invoice_date, i.amount_due, i.payment_status{inv_curr_extra}
                 FROM invoices AS i
                 JOIN vendors AS v ON v.vendor_id = i.vendor_id
                 ORDER BY i.invoice_date DESC
@@ -474,9 +533,13 @@ async def cost_overview(
         engine.dispose()
 
     # Aggregate financial KPIs and time-series strictly per currency (never sum INR + USD).
+    def _row_curr(row) -> str:
+        explicit = str(row.get("invoice_currency") or "").strip().upper()
+        return explicit or vendor_currency.get(int(row["vendor_id"]), "INR")
+
     status_by_curr: dict[str, dict[str, float]] = {}
     for r in status_rows:
-        curr = vendor_currency.get(int(r["vendor_id"]), "INR")
+        curr = _row_curr(r)
         st_key = str(r["payment_status"])
         bucket = status_by_curr.setdefault(curr, {})
         bucket[st_key] = bucket.get(st_key, 0.0) + float(r["total_amount"] or 0.0)
@@ -496,7 +559,7 @@ async def cost_overview(
 
     monthly_agg: dict[str, dict[tuple[str, str], float]] = {}
     for r in monthly_rows:
-        curr = vendor_currency.get(int(r["vendor_id"]), "INR")
+        curr = _row_curr(r)
         key = (str(r["month"]), str(r["payment_status"]))
         c_map = monthly_agg.setdefault(curr, {})
         c_map[key] = c_map.get(key, 0.0) + float(r["amount_due"] or 0.0)
@@ -542,6 +605,7 @@ async def cost_overview(
         "monthly_status_series": monthly_status_series_by_currency.get(primary_currency, []),
         "monthly_status_series_by_currency": monthly_status_series_by_currency,
         "monthly_vendor_records": monthly_records,
+        "currency_mismatches": currency_mismatches,
         "average_invoice_by_vendor": avg_by_vendor,
         "reconciliation_summary": {
             "naive_breach_months": naive_breach_months_total,
@@ -552,7 +616,7 @@ async def cost_overview(
             {
                 "vendor_id": int(r["vendor_id"]),
                 "vendor_name": r["vendor_name"],
-                "currency": vendor_currency.get(int(r["vendor_id"]), "INR"),
+                "currency": _row_curr(r),
                 "invoice_date": str(r["invoice_date"])[:10],
                 "amount_due": float(r["amount_due"]),
                 "occurrences": int(r["occurrences"]),
@@ -563,7 +627,7 @@ async def cost_overview(
             {
                 "vendor_id": int(r["vendor_id"]),
                 "vendor_name": r["vendor_name"],
-                "currency": vendor_currency.get(int(r["vendor_id"]), "INR"),
+                "currency": _row_curr(r),
                 "invoice_date": str(r["invoice_date"])[:10],
                 "amount_due": float(r["amount_due"]),
                 "payment_status": r["payment_status"],

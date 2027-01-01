@@ -65,6 +65,10 @@ jobs:
           python evaluation/evaluate_blind_contracts.py
           python evaluation/evaluate_real_contracts.py --dry-run
           python evaluation/evaluate_real_contracts.py
+          python evaluation/evaluate_ablation.py --dry-run
+          python evaluation/evaluate_ablation.py
+          python evaluation/evaluate_invoice_ingestion.py --dry-run
+          python evaluation/evaluate_invoice_ingestion.py
           python evaluation/score_independent_review.py --simulated --dry-run
           python evaluation/run_evaluation.py --dry-run
 

@@ -23,8 +23,10 @@ from app.agents.graph import _build_vectorstore
 from app.agents.legal_agent import invalidate_vendor_inventory_cache
 from app.config import get_settings
 from app.core.auth import require_admin
+from app.core.clause_obligations import extract_all_clause_obligations
 from app.core.contract_parser import extract_contract_dates, summarize_contract_preview
 from app.core.entity_matching import vendor_name_profile
+from app.core.invoice_parser import parse_invoice_pdf_bytes
 from app.core.persistence import bump_inventory_version_sync
 from app.core.rate_limit import limiter
 from app.schemas import ContractIngestResponse, InvoiceUploadResponse
@@ -40,6 +42,8 @@ _ALLOWED_LINE_CATEGORIES = {
     "EXPENSE_REIMBURSEMENT",
     "MILESTONE",
     "DEPOSIT",
+    "CREDIT_MEMO",
+    "SLA_CREDIT",
 }
 
 _vectorstore_cache = None
@@ -79,6 +83,7 @@ def _ensure_ledger_schema(conn, dialect: str) -> None:
                 vendor_id INTEGER NOT NULL,
                 invoice_date DATE NOT NULL,
                 amount_due FLOAT NOT NULL,
+                currency VARCHAR(10),
                 payment_status VARCHAR(20) NOT NULL
             )
         """))
@@ -97,6 +102,7 @@ def _ensure_ledger_schema(conn, dialect: str) -> None:
                 vendor_id INTEGER NOT NULL REFERENCES vendors(vendor_id),
                 invoice_date DATE NOT NULL,
                 amount_due FLOAT NOT NULL,
+                currency VARCHAR(10),
                 payment_status VARCHAR(20) NOT NULL
             )
         """))
@@ -130,9 +136,16 @@ def _ensure_ledger_schema(conn, dialect: str) -> None:
                 quantity FLOAT NOT NULL DEFAULT 1.0,
                 unit_rate FLOAT NOT NULL DEFAULT 0.0,
                 amount FLOAT NOT NULL,
+                currency VARCHAR(10),
                 recipient_name VARCHAR(255)
             )
         """))
+        inv_cols = {r["name"] for r in conn.execute(text("PRAGMA table_info(invoices)")).mappings()}
+        li_cols = {r["name"] for r in conn.execute(text("PRAGMA table_info(invoice_line_items)")).mappings()}
+        if "currency" not in inv_cols:
+            conn.execute(text("ALTER TABLE invoices ADD COLUMN currency VARCHAR(10)"))
+        if "currency" not in li_cols:
+            conn.execute(text("ALTER TABLE invoice_line_items ADD COLUMN currency VARCHAR(10)"))
     else:
         conn.execute(text("""
             CREATE TABLE IF NOT EXISTS invoice_line_items (
@@ -144,9 +157,12 @@ def _ensure_ledger_schema(conn, dialect: str) -> None:
                 quantity FLOAT NOT NULL DEFAULT 1.0,
                 unit_rate FLOAT NOT NULL DEFAULT 0.0,
                 amount FLOAT NOT NULL,
+                currency VARCHAR(10),
                 recipient_name VARCHAR(255)
             )
         """))
+        conn.execute(text("ALTER TABLE invoices ADD COLUMN IF NOT EXISTS currency VARCHAR(10)"))
+        conn.execute(text("ALTER TABLE invoice_line_items ADD COLUMN IF NOT EXISTS currency VARCHAR(10)"))
 
 
 def _get_or_create_vendor(
@@ -325,6 +341,11 @@ def _ingest_contract_sync(
             detail="effective_date cannot be later than expiry_date.",
         )
 
+    extended = extract_all_clause_obligations(full_text, expiry_date=exp or None)
+    merged_modifiers = dict(preview.get("contract_modifiers") or {})
+    merged_modifiers.update(extended.get("extended_modifiers") or {})
+    preview["contract_modifiers"] = merged_modifiers
+
     caps = preview.get("extracted_caps") or []
     resolved_currency = (caps[0].get("currency") if caps else None) or (currency or "USD").strip().upper() or "USD"
 
@@ -357,7 +378,7 @@ def _ingest_contract_sync(
                     filename=filename,
                     effective_date=eff or None,
                     expiry_date=exp or None,
-                    currency=currency,
+                    currency=resolved_currency,
                     preview=preview,
                 )
                 bump_inventory_version_sync(conn, datetime.now(timezone.utc).isoformat())
@@ -449,12 +470,13 @@ def _upload_invoices_sync(parsed_rows: list[dict[str, Any]]) -> InvoiceUploadRes
                         vid, canonical_name = _get_or_create_vendor(conn, vname)
                         vendor_ids[vname] = vid
                         vendors_touched.add(canonical_name)
+                    vid = vendor_ids[vname]
                     inv_ref = (item.get("invoice_ref") or "").strip()
                     inv_date_iso = item["invoice_date"].isoformat()
                     group_key: tuple[Any, ...] = (
-                        ("ref", vname, inv_date_iso, inv_ref)
+                        ("ref", vid, inv_date_iso, inv_ref)
                         if inv_ref
-                        else ("row", idx, vname, inv_date_iso)
+                        else ("row", idx, vid, inv_date_iso)
                     )
                     grouped_rows.setdefault(group_key, []).append(item)
 
@@ -466,11 +488,20 @@ def _upload_invoices_sync(parsed_rows: list[dict[str, Any]]) -> InvoiceUploadRes
                     inv_dt = first["invoice_date"]
                     dt_val = inv_dt.isoformat() if is_sqlite else inv_dt
                     total_amount = round(sum(float(r["amount_due"]) for r in group), 2)
+                    inv_curr = next(
+                        (
+                            str(r["currency"]).strip().upper()
+                            for r in group
+                            if (r.get("currency") or "").strip()
+                        ),
+                        None,
+                    )
                     insert_payload.append({
                         "invoice_id": next_inv_id,
                         "vendor_id": vid,
                         "invoice_date": dt_val,
                         "amount_due": total_amount,
+                        "currency": inv_curr,
                         "payment_status": first["payment_status"],
                     })
                     has_line_cats = any(r.get("category") for r in group)
@@ -484,13 +515,14 @@ def _upload_invoices_sync(parsed_rows: list[dict[str, Any]]) -> InvoiceUploadRes
                                 "quantity": item["quantity"],
                                 "unit_rate": item["unit_rate"],
                                 "amount": item["amount_due"],
+                                "currency": (item.get("currency") or inv_curr or "").strip().upper() or None,
                                 "recipient_name": item.get("recipient_name") or None,
                             })
                     next_inv_id += 1
                 conn.execute(
                     text("""
-                        INSERT INTO invoices (invoice_id, vendor_id, invoice_date, amount_due, payment_status)
-                        VALUES (:invoice_id, :vendor_id, :invoice_date, :amount_due, :payment_status)
+                        INSERT INTO invoices (invoice_id, vendor_id, invoice_date, amount_due, currency, payment_status)
+                        VALUES (:invoice_id, :vendor_id, :invoice_date, :amount_due, :currency, :payment_status)
                     """),
                     insert_payload,
                 )
@@ -499,10 +531,10 @@ def _upload_invoices_sync(parsed_rows: list[dict[str, Any]]) -> InvoiceUploadRes
                         text("""
                             INSERT INTO invoice_line_items (
                                 invoice_id, vendor_id, invoice_date, category,
-                                quantity, unit_rate, amount, recipient_name
+                                quantity, unit_rate, amount, currency, recipient_name
                             ) VALUES (
                                 :invoice_id, :vendor_id, :invoice_date, :category,
-                                :quantity, :unit_rate, :amount, :recipient_name
+                                :quantity, :unit_rate, :amount, :currency, :recipient_name
                             )
                         """),
                         line_item_payload,
@@ -588,25 +620,30 @@ async def upload_invoices(
             amount = float(row["amount_due"])
         except (ValueError, KeyError, TypeError) as exc:
             raise HTTPException(status_code=400, detail="Invalid invoice_date or amount_due value.") from exc
-        if not math.isfinite(amount) or amount < 0:
+        raw_cat = (row.get("category") or "").strip().upper()
+        category = raw_cat if raw_cat in _ALLOWED_LINE_CATEGORIES else None
+        is_credit = category in {"CREDIT_MEMO", "SLA_CREDIT"}
+        if not math.isfinite(amount) or (amount < 0 and not is_credit):
             raise HTTPException(status_code=400, detail="amount_due must be finite and non-negative.")
+        if is_credit and amount > 0:
+            amount = -amount
         status_val = (row.get("payment_status") or "PENDING").strip().upper()
         if status_val not in _ALLOWED_STATUSES:
             status_val = "PENDING"
-        raw_cat = (row.get("category") or "").strip().upper()
-        category = raw_cat if raw_cat in _ALLOWED_LINE_CATEGORIES else None
         try:
             qty = float(row["quantity"]) if row.get("quantity") not in (None, "") else 1.0
-            unit_rate = float(row["unit_rate"]) if row.get("unit_rate") not in (None, "") else amount
+            unit_rate = float(row["unit_rate"]) if row.get("unit_rate") not in (None, "") else abs(amount)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid quantity or unit_rate value.") from exc
         if not math.isfinite(qty) or not math.isfinite(unit_rate) or qty < 0 or unit_rate < 0:
             raise HTTPException(status_code=400, detail="quantity and unit_rate must be finite and non-negative.")
         inv_ref = (row.get("invoice_ref") or row.get("invoice_number") or "").strip()
+        row_curr = (row.get("currency") or "").strip().upper() or None
         parsed_rows.append({
             "vendor_name": vname,
             "invoice_date": inv_date,
             "amount_due": amount,
+            "currency": row_curr,
             "payment_status": status_val,
             "invoice_ref": inv_ref,
             "category": category,
@@ -619,14 +656,64 @@ async def upload_invoices(
         raise HTTPException(status_code=400, detail="Uploaded CSV contains no rows.")
 
     seen_ref_status: dict[tuple[str, str, str], str] = {}
+    seen_ref_currency: dict[tuple[str, str, str], str] = {}
     for item in parsed_rows:
         if item["invoice_ref"]:
-            rkey = (item["vendor_name"], item["invoice_date"].isoformat(), item["invoice_ref"])
+            v_profile = vendor_name_profile(item["vendor_name"])
+            v_norm = (
+                ",".join(sorted(v_profile[0])) + "|" + ",".join(sorted(v_profile[1]))
+                if v_profile[0]
+                else item["vendor_name"].lower()
+            )
+            rkey = (v_norm, item["invoice_date"].isoformat(), item["invoice_ref"])
             prev_st = seen_ref_status.setdefault(rkey, item["payment_status"])
             if prev_st != item["payment_status"]:
                 raise HTTPException(
                     status_code=400,
                     detail=f"Conflicting payment_status values for invoice_ref '{item['invoice_ref']}'.",
                 )
+            if item["currency"]:
+                prev_curr = seen_ref_currency.setdefault(rkey, item["currency"])
+                if prev_curr != item["currency"]:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Conflicting currency values for invoice_ref '{item['invoice_ref']}'.",
+                    )
+
+    return await asyncio.to_thread(_upload_invoices_sync, parsed_rows)
+
+
+@router.post("/invoices/ingest-pdf", response_model=InvoiceUploadResponse)
+@limiter.limit(lambda: f"{get_settings().rate_limit_per_minute}/minute")
+async def ingest_invoice_pdf(
+    request: Request,
+    file: UploadFile = File(...),
+    default_vendor_name: str | None = Form(default=None),
+    current_user: dict = Depends(require_admin),
+):
+    """Extract, arithmetically reconcile, and insert a PDF invoice and its line items."""
+    filename = Path(file.filename or "invoice.pdf").name
+    if Path(filename).suffix.lower() != ".pdf":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only .pdf invoice files are accepted by this endpoint.",
+        )
+
+    raw = await file.read()
+    if not raw or len(raw) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="PDF invoice must be non-empty and under 10 MB.",
+        )
+
+    try:
+        parsed_rows = await asyncio.to_thread(
+            parse_invoice_pdf_bytes,
+            raw,
+            filename,
+            default_vendor_name=default_vendor_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     return await asyncio.to_thread(_upload_invoices_sync, parsed_rows)

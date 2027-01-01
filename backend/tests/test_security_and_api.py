@@ -871,3 +871,127 @@ class SecurityAndAnalyticsAPITests(unittest.TestCase):
             self.assertEqual(step_rows[0]["monthly_cap"], 25000.0)
             self.assertFalse(step_rows[0]["is_breach"])
 
+    def test_pdf_invoice_ingestion_reconciles_with_real_sec_contract_end_to_end(self):
+        from fpdf import FPDF
+
+        class _SecMemStore:
+            def __init__(self):
+                self.docs: dict[str, tuple[str, dict]] = {}
+
+            def add_texts(self, texts, metadatas=None, ids=None):
+                for idx, txt in enumerate(texts):
+                    cid = ids[idx] if ids and idx < len(ids) else f"sec-{len(self.docs) + idx}"
+                    self.docs[cid] = (txt, metadatas[idx] if metadatas else {})
+
+            def get(self, include=None, where=None):
+                cids = [k for k, (_t, m) in self.docs.items() if not where or all(m.get(x) == y for x, y in where.items())]
+                return {"ids": cids, "documents": [self.docs[c][0] for c in cids], "metadatas": [self.docs[c][1] for c in cids]}
+
+            def delete(self, ids=None):
+                for cid in ids or []:
+                    self.docs.pop(cid, None)
+
+            def similarity_search_with_relevance_scores(self, _query, k=6, filter=None):
+                docs = [
+                    Document(page_content=t, metadata=m)
+                    for t, m in self.docs.values()
+                    if not filter or all(m.get(x) == y for x, y in filter.items())
+                ]
+                return [(d, 0.93) for d in docs[:k]]
+
+        def _make_pdf_bytes(lines: list[str]) -> bytes:
+            pdf = FPDF()
+            pdf.add_page()
+            pdf.set_font("Helvetica", size=11)
+            for ln in lines:
+                pdf.cell(0, 8, ln, new_x="LMARGIN", new_y="NEXT")
+            return bytes(pdf.output())
+
+        sec_path = Path(__file__).resolve().parents[2] / "data" / "real_contracts" / "sec_ex10_great_lakes_consulting.txt"
+        sec_bytes = sec_path.read_bytes()
+        mem_store = _SecMemStore()
+
+        # Valid itemized PDF invoice reconciling $12,864 retainer + $2,680 overtime (10h @ $268) = $15,544
+        valid_pdf = _make_pdf_bytes([
+            "INVOICE # INV-GL-2023-05",
+            "Vendor: Great Lakes Dredge & Dock Company, LLC",
+            "Invoice Date: 2023-05-15",
+            "Payment Status: PAID",
+            "Monthly Retainer Base Fee (60 hrs) 12864.00",
+            "Overtime Hours 10 hrs @ $268.00 $2,680.00",
+            "Total Due: $15,544.00",
+        ])
+        bad_math_pdf = _make_pdf_bytes([
+            "INVOICE # INV-GL-BAD",
+            "Vendor: Great Lakes Dredge & Dock Company, LLC",
+            "Invoice Date: 2023-05-20",
+            "Monthly Retainer Fee $12,864.00",
+            "Total Due: $99,999.00",
+        ])
+
+        with TestClient(app) as client:
+            reg = client.post("/auth/register", json={"username": "pdf_admin", "password": "secure-password"})
+            self.assertEqual(reg.status_code, 201)
+            eng = create_engine(f"sqlite:///{self.db_path.as_posix()}")
+            with eng.begin() as conn:
+                from sqlalchemy import text as sql_text
+                conn.execute(sql_text("UPDATE users SET role = 'admin' WHERE username = 'pdf_admin'"))
+            eng.dispose()
+            tok = client.post("/auth/login", json={"username": "pdf_admin", "password": "secure-password"}).json()["access_token"]
+            headers = {"Authorization": f"Bearer {tok}"}
+
+            with patch("app.routes.ingest._get_vectorstore", return_value=mem_store):
+                ing = client.post(
+                    "/contracts/ingest",
+                    files={"file": ("sec_ex10_great_lakes_consulting.txt", sec_bytes)},
+                    data={"vendor_name": "Great Lakes Dredge & Dock Company, LLC", "currency": "USD"},
+                    headers=headers,
+                )
+                self.assertEqual(ing.status_code, 200, ing.text)
+
+            bad_resp = client.post(
+                "/invoices/ingest-pdf",
+                files={"file": ("bad_invoice.pdf", bad_math_pdf)},
+                headers=headers,
+            )
+            self.assertEqual(bad_resp.status_code, 400)
+            self.assertIn("does not reconcile", bad_resp.text)
+
+            ok_resp = client.post(
+                "/invoices/ingest-pdf",
+                files={"file": ("gl_may_invoice.pdf", valid_pdf)},
+                headers=headers,
+            )
+            self.assertEqual(ok_resp.status_code, 200, ok_resp.text)
+            self.assertEqual(ok_resp.json()["inserted_invoices"], 1)
+            self.assertEqual(ok_resp.json()["inserted_line_items"], 2)
+
+            # Live 3-agent graph reconciles the PDF invoice + SEC contract cleanly with 0 false breaches
+            from app.agents.finance_agent import create_finance_node
+            class _NoLLM:
+                def invoke(self, *_a, **_kw):
+                    raise AssertionError("Should execute deterministically")
+
+            llm = _NoLLM()
+            wf = StateGraph(AgentState)
+            wf.add_node("supervisor", create_supervisor_node(llm))
+            wf.add_node("legal_agent", create_legal_node(llm, mem_store, 0.25, get_settings().database_readonly_url))
+            wf.add_node("finance_agent", create_finance_node(llm, get_settings().database_readonly_url))
+            wf.add_node("risk_synthesizer", create_risk_synthesizer_node(llm))
+            wf.add_conditional_edges(
+                "supervisor",
+                lambda s: END if s.get("next_node", "FINISH") == "FINISH" else s["next_node"],
+                {"legal_agent": "legal_agent", "finance_agent": "finance_agent", "risk_synthesizer": "risk_synthesizer", END: END},
+            )
+            wf.add_edge("legal_agent", "supervisor")
+            wf.add_edge("finance_agent", "supervisor")
+            wf.add_edge("risk_synthesizer", "supervisor")
+            wf.set_entry_point("supervisor")
+            out = invoke_graph(
+                wf.compile(),
+                "Are we overpaying Great Lakes Dredge & Dock Company, LLC based on their contract terms?",
+            )
+            self.assertEqual(out["review_escalations"], [])
+            self.assertEqual(out["risk_scorecard"]["overall_severity"], "LOW")
+            self.assertEqual(out["risk_scorecard"]["evidence_summary"]["breach_months_detected"], 0)
+
