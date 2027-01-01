@@ -779,3 +779,142 @@ class CrossDomainPipelineTests(unittest.TestCase):
         self.assertIn("BREACH", analysis)
         self.assertEqual(cap_res["max_breach_ratio"], 0.0)
         self.assertEqual(cap_res["breach_months"], ["2025-01"])
+
+    def test_partial_regex_stepped_schedule_triggers_grounded_fallback_and_merges(self):
+        from types import SimpleNamespace
+
+        from app.agents.legal_agent import create_legal_node
+        from app.core.grounded_extractor import has_unparsed_monthly_clauses
+        from langchain_core.documents import Document
+
+        stepped_text = (
+            "CONSULTING AGREEMENT\n"
+            "Effective as of January 1, 2025 through December 31, 2028.\n"
+            "3. Consulting Fee. Company shall pay Consultant a per month consulting fee "
+            "during the Consulting Period in accordance with the following schedule:\n"
+            "Consulting Fee Per Month\n"
+            "Months 1-18\n$47,917\n"
+            "Months 19-34\n$40,000\n"
+            "Months 35-48\n$20,000\n"
+            "9. Perquisites. Reimbursement for office space not to exceed $2,000 per month.\n"
+        )
+        # Regex finds only $2,000, so completeness detector flags the unparsed table
+        self.assertTrue(has_unparsed_monthly_clauses(stepped_text, {2000}))
+
+        class _SingleAndMergedStore:
+            def get(self, include=None, where=None):
+                return {
+                    "documents": [stepped_text],
+                    "metadatas": [{
+                        "vendor_name": "Stepped Schedule Inc.",
+                        "filename": "stepped.txt",
+                        "page_number": 1,
+                        "currency": "USD",
+                        "effective_date": "2025-01-01",
+                        "expiry_date": "2028-12-31",
+                    }],
+                }
+
+            def similarity_search_with_relevance_scores(self, _q, k=6, filter=None):
+                return [(
+                    Document(
+                        page_content=stepped_text,
+                        metadata={
+                            "vendor_name": "Stepped Schedule Inc.",
+                            "filename": "stepped.txt",
+                            "page_number": 1,
+                            "currency": "USD",
+                            "effective_date": "2025-01-01",
+                            "expiry_date": "2028-12-31",
+                        },
+                    ),
+                    0.92,
+                )]
+
+        class _GroundedTableLLM:
+            def __init__(self, payload: dict):
+                self.payload = payload
+                self.calls = 0
+
+            def invoke(self, _msgs):
+                self.calls += 1
+                return SimpleNamespace(content=json.dumps(self.payload))
+
+        # 1) Without disjoint periods, completeness fallback recovers tiers and safely escalates ambiguity instead of trusting $2,000 alone
+        ambig_llm = _GroundedTableLLM({
+            "found": True,
+            "obligation_type": "stepped_schedule",
+            "currency": "USD",
+            "effective_date": "2025-01-01",
+            "expiry_date": "2028-12-31",
+            "tiers": [
+                {"amount": 47917, "currency": "USD", "exact_quote": "Months 1-18 $47,917"},
+                {"amount": 40000, "currency": "USD", "exact_quote": "Months 19-34 $40,000"},
+                {"amount": 20000, "currency": "USD", "exact_quote": "Months 35-48 $20,000"},
+            ],
+        })
+        out_ambig = create_legal_node(ambig_llm, _SingleAndMergedStore(), 0.25)({
+            "messages": [{"role": "user", "content": "What is the monthly cap for Stepped Schedule Inc.?"}],
+            "context_data": {},
+            "iteration_count": 0,
+        })
+        self.assertEqual(ambig_llm.calls, 1)
+        self.assertEqual(out_ambig["review_escalations"][0]["reason_code"], "ambiguous_effective_dated_cap_terms")
+
+        # 2) When only 1 tier matches regex on a stepped text and LLM grounds disjoint period_start/end, all tiers merge cleanly
+        clean_text = (
+            "CONSULTING AGREEMENT\n"
+            "Effective as of January 1, 2025 through December 31, 2028.\n"
+            "3. Consulting Fee per month following schedule:\n"
+            "Months 1-18 $47,917\nMonths 19-34 $40,000\nMonths 35-48\n"
+            "Monthly fee of USD 20,000 per month from November 1, 2027 through December 31, 2028.\n"
+        )
+        class _CleanStore:
+            def get(self, include=None, where=None):
+                return {
+                    "documents": [clean_text],
+                    "metadatas": [{
+                        "vendor_name": "Stepped Schedule Inc.",
+                        "filename": "stepped.txt",
+                        "page_number": 1,
+                        "currency": "USD",
+                        "effective_date": "2025-01-01",
+                        "expiry_date": "2028-12-31",
+                    }],
+                }
+
+            def similarity_search_with_relevance_scores(self, _q, k=6, filter=None):
+                return [(
+                    Document(
+                        page_content=clean_text,
+                        metadata={
+                            "vendor_name": "Stepped Schedule Inc.",
+                            "filename": "stepped.txt",
+                            "page_number": 1,
+                            "currency": "USD",
+                            "effective_date": "2025-01-01",
+                            "expiry_date": "2028-12-31",
+                        },
+                    ),
+                    0.92,
+                )]
+
+        disjoint_llm = _GroundedTableLLM({
+            "found": True,
+            "obligation_type": "stepped_schedule",
+            "currency": "USD",
+            "effective_date": "2025-01-01",
+            "expiry_date": "2028-12-31",
+            "tiers": [
+                {"amount": 47917, "currency": "USD", "period_start": "2025-01-01", "period_end": "2026-06-30", "exact_quote": "Months 1-18 $47,917"},
+                {"amount": 40000, "currency": "USD", "period_start": "2026-07-01", "period_end": "2027-10-31", "exact_quote": "Months 19-34 $40,000"},
+            ],
+        })
+        out_clean = create_legal_node(disjoint_llm, _CleanStore(), 0.25)({
+            "messages": [{"role": "user", "content": "What is the monthly cap for Stepped Schedule Inc.?"}],
+            "context_data": {},
+            "iteration_count": 0,
+        })
+        self.assertEqual(disjoint_llm.calls, 1)
+        amts = sorted(t["monthly_cap_amount"] for t in out_clean["context_data"]["contract_cap_terms"])
+        self.assertEqual(amts, [20000, 40000, 47917])

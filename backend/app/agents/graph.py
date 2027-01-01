@@ -6,6 +6,7 @@ Entry: supervisor → conditional edges → legal/finance agents → back to sup
 """
 
 import os
+import time
 from typing import Any
 
 import chromadb
@@ -24,24 +25,43 @@ from app.config import get_settings
 
 
 class GeminiFailoverLLM:
-    """Use a proven Gemini Flash fallback only for temporary provider failures."""
+    """Use fallback Gemini model + bounded transient backoff for timeout/overload resilience."""
 
-    def __init__(self, primary: Any, fallback: Any):
+    _TRANSIENT_MARKERS = (
+        "429",
+        "500",
+        "502",
+        "503",
+        "504",
+        "UNAVAILABLE",
+        "RESOURCE_EXHAUSTED",
+        "DEADLINE_EXCEEDED",
+        "TIMED OUT",
+    )
+
+    def __init__(self, primary: Any, fallback: Any, *, retry_delay: float = 4.0):
         self.primary = primary
         self.fallback = fallback
+        self.retry_delay = retry_delay
+
+    def _is_transient(self, exc: Exception) -> bool:
+        upper = str(exc).upper()
+        return any(marker in upper for marker in self._TRANSIENT_MARKERS)
 
     def invoke(self, *args, **kwargs):
         try:
             return self.primary.invoke(*args, **kwargs)
-        except Exception as exc:
-            error = str(exc).upper()
-            transient_failure = any(code in error for code in ("429", "500", "502", "503", "504"))
-            transient_failure = transient_failure or any(
-                marker in error for marker in ("UNAVAILABLE", "RESOURCE_EXHAUSTED")
-            )
-            if not transient_failure:
+        except Exception as primary_exc:
+            if not self._is_transient(primary_exc):
                 raise
-            return self.fallback.invoke(*args, **kwargs)
+            try:
+                return self.fallback.invoke(*args, **kwargs)
+            except Exception as fallback_exc:
+                if not self._is_transient(fallback_exc):
+                    raise
+                if self.retry_delay > 0:
+                    time.sleep(self.retry_delay)
+                return self.primary.invoke(*args, **kwargs)
 
 
 def _build_llm(settings=None):
@@ -50,6 +70,7 @@ def _build_llm(settings=None):
         settings = get_settings()
 
     provider = settings.llm_provider.lower()
+    timeout_s = int(getattr(settings, "llm_timeout_seconds", 90))
     if provider == "gemini":
         if not settings.gemini_api_key:
             raise ValueError(
@@ -61,7 +82,7 @@ def _build_llm(settings=None):
             api_key=settings.gemini_api_key,
             temperature=0,
             max_retries=0,
-            timeout=45,
+            timeout=timeout_s,
         )
         fallback_model = getattr(settings, "gemini_fallback_model", "")
         if fallback_model and fallback_model != settings.gemini_model:
@@ -70,7 +91,7 @@ def _build_llm(settings=None):
                 api_key=settings.gemini_api_key,
                 temperature=0,
                 max_retries=0,
-                timeout=45,
+                timeout=timeout_s,
             )
             return GeminiFailoverLLM(primary, fallback)
         return primary

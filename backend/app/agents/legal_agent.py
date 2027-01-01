@@ -15,6 +15,7 @@ from sqlalchemy.pool import NullPool
 from app.agents.llm_utils import response_text
 from app.agents.review import build_review_escalation
 from app.agents.state import AgentState
+from app.core.clause_obligations import extract_all_clause_obligations, extract_dpa_obligations
 from app.core.contract_parser import (
     MONTHLY_CAP_PATTERN,
     classify_cap_clause,
@@ -48,6 +49,7 @@ from app.core.entity_matching import (
 )
 from app.core.grounded_extractor import (
     extract_span_grounded_clause,
+    has_unparsed_monthly_clauses,
     select_compensation_excerpts,
 )
 
@@ -234,7 +236,15 @@ def create_legal_node(
 
         full_vendor_text = _vendor_contract_text(vectorstore, matched_vendor) if matched_vendor else ""
         contract_cap_terms = _extract_contract_cap_terms(scored_results)
-        if _is_monthly_cap_question(query) and not contract_cap_terms and llm is not None:
+        regex_amounts = {
+            int(t["monthly_cap_amount"])
+            for t in contract_cap_terms
+            if isinstance(t.get("monthly_cap_amount"), (int, float))
+        }
+        incomplete_regex = bool(
+            full_vendor_text and has_unparsed_monthly_clauses(full_vendor_text, regex_amounts)
+        )
+        if _is_monthly_cap_question(query) and llm is not None and (not contract_cap_terms or incomplete_regex):
             fallback_excerpts = (
                 select_compensation_excerpts(full_vendor_text)
                 if full_vendor_text
@@ -252,7 +262,7 @@ def create_legal_node(
                 fallback_contexts,
                 fallback_raw,
             )
-            if grounded_res["status"] == "ungrounded":
+            if grounded_res["status"] == "ungrounded" and not contract_cap_terms:
                 return _abstain_response(
                     state,
                     reason=grounded_res["reason"],
@@ -264,7 +274,7 @@ def create_legal_node(
                 )
             if grounded_res["status"] == "verified":
                 first_meta = scored_results[0][0].metadata if scored_results else {}
-                contract_cap_terms = [
+                grounded_terms = [
                     {
                         **term,
                         "source_file": first_meta.get("filename", "Unknown"),
@@ -272,6 +282,15 @@ def create_legal_node(
                     }
                     for term in grounded_res["terms"]
                 ]
+                if not contract_cap_terms:
+                    contract_cap_terms = grounded_terms
+                else:
+                    seen_amts = set(regex_amounts)
+                    for gterm in grounded_terms:
+                        g_amt = gterm.get("monthly_cap_amount")
+                        if isinstance(g_amt, (int, float)) and int(g_amt) not in seen_amts:
+                            contract_cap_terms.append(gterm)
+                            seen_amts.add(int(g_amt))
 
         if matched_vendor and contract_cap_terms:
             modifiers = extract_contract_modifiers(full_vendor_text) if full_vendor_text else {}
@@ -283,11 +302,36 @@ def create_legal_node(
                 )
                 else (None, None)
             )
+            sample_exp = full_exp or next(
+                (term.get("expiry_date") for term in contract_cap_terms if term.get("expiry_date")),
+                None,
+            )
+            ext_mods = (
+                extract_all_clause_obligations(full_vendor_text, expiry_date=sample_exp).get(
+                    "extended_modifiers"
+                )
+                or {}
+                if full_vendor_text
+                else {}
+            )
             for term in contract_cap_terms:
                 term["effective_date"] = term.get("effective_date") or full_eff
                 term["expiry_date"] = term.get("expiry_date") or full_exp
-                if modifiers:
-                    term["contract_modifiers"] = modifiers
+                merged_mods = {
+                    **(term.get("contract_modifiers") or {}),
+                    **modifiers,
+                    **ext_mods,
+                }
+                if full_vendor_text and term.get("expiry_date") and ext_mods.get("auto_renew") and ext_mods.get("renewal_notice_days"):
+                    term_ext = (
+                        extract_all_clause_obligations(
+                            full_vendor_text, expiry_date=term.get("expiry_date")
+                        ).get("extended_modifiers")
+                        or {}
+                    )
+                    merged_mods.update(term_ext)
+                if merged_mods:
+                    term["contract_modifiers"] = merged_mods
                 if full_vendor_text and term.get("obligation_type") == "stepped_schedule" and (
                     not term.get("period_start") or not term.get("period_end")
                 ):
@@ -724,17 +768,39 @@ def _deterministic_contract_analysis(
 
 
 def _deterministic_gdpr_section(vendor_name: str, normalized: str) -> str:
-    has_gdpr = extract_gdpr_flag(normalized)
-    finding = (
-        "The cited contract contains GDPR/data-protection language."
-        if has_gdpr
-        else "No GDPR/data-protection clause was found in the cited contract text."
-    )
+    dpa = extract_dpa_obligations(normalized)
+    if dpa["data_protection_present"]:
+        verified_parts = []
+        if dpa["role_defined"]:
+            verified_parts.append("controller/processor_role")
+        if dpa["security_measures"]:
+            verified_parts.append("security_measures")
+        if dpa["breach_notification_clause"]:
+            hrs = dpa.get("breach_notification_hours")
+            verified_parts.append(f"breach_notice({hrs}h)" if hrs else "breach_notice")
+        if dpa["subprocessor_controls"]:
+            verified_parts.append("subprocessor_controls")
+        if dpa["data_return_or_deletion"]:
+            verified_parts.append("return_or_deletion")
+        missing = dpa.get("missing_subclauses") or []
+        finding = (
+            f"The cited contract contains GDPR/data-protection language "
+            f"({dpa['covered_pillars']}/{dpa['total_pillars']} Article 28 DPA pillars verified: "
+            f"{', '.join(verified_parts) if verified_parts else 'keyword presence only'}; "
+            f"unverified/missing sub-clauses: {', '.join(missing) if missing else 'none'})."
+        )
+        risk_level = dpa["compliance_grade"]
+    else:
+        finding = (
+            "No GDPR/data-protection clause was found in the cited contract text "
+            "(missing Article 28 DPA role, safeguards, breach notice, sub-processor controls, and data return/deletion)."
+        )
+        risk_level = "HIGH"
     return "\n".join([
         "FINDINGS:",
         f"- Vendor: {vendor_name}",
         f"- {finding}",
-        f"RISK_LEVEL: {'LOW' if has_gdpr else 'HIGH'}",
+        f"RISK_LEVEL: {risk_level}",
     ])
 
 
@@ -796,6 +862,10 @@ def _extract_contract_cap_terms(scored_results: list[tuple]) -> list[dict]:
     parsed_exp: str | None = None
     joined_text = "\n".join(d.page_content for d, _ in scored_results)
     modifiers = extract_contract_modifiers(joined_text) if joined_text else {}
+    if joined_text:
+        ext_mods = extract_all_clause_obligations(joined_text).get("extended_modifiers") or {}
+        if ext_mods:
+            modifiers = {**modifiers, **ext_mods}
     for document, _score in scored_results:
         for match in iter_cap_matches(document.page_content):
             metadata = document.metadata

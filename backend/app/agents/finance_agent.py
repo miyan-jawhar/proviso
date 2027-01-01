@@ -24,6 +24,7 @@ from app.core.contract_parser import has_unresolved_cap_conflict, is_mid_month_b
 from app.core.entity_matching import is_monthly_cap_question as _is_monthly_cap_question
 from app.core.entity_matching import vendor_name_profile as _vendor_name_profile
 from app.core.obligation_engine import reconcile_contract_ledger
+from app.core.persistence import table_has_column as _table_has_column
 from app.core.security import SQLValidationError, validate_sql_query
 
 logger = logging.getLogger("proviso.finance_agent")
@@ -362,14 +363,46 @@ def _has_mid_month_invoice_split(engine, cap_term: dict) -> str | None:
     return None
 
 
+def _find_invoice_currency_mismatch(engine, dialect: str, cap_term: dict) -> list[str]:
+    """Return mismatched ISO currency codes between vendor invoices and contract currency."""
+    contract_currency = str(cap_term.get("currency") or "").strip().upper()
+    if engine is None or not contract_currency:
+        return []
+    vendor_name = cap_term["vendor_name"]
+    eff = cap_term["effective_date"]
+    exp = cap_term["expiry_date"]
+    is_sqlite = dialect == "sqlite"
+    try:
+        eff_param = str(eff)[:10] if is_sqlite else date.fromisoformat(str(eff)[:10])
+        exp_param = str(exp)[:10] if is_sqlite else date.fromisoformat(str(exp)[:10])
+        with engine.connect() as conn:
+            if not _table_has_column(conn, dialect, "invoices", "currency"):
+                return []
+            rows = conn.execute(
+                text(
+                    "SELECT DISTINCT UPPER(TRIM(i.currency)) "
+                    "FROM invoices AS i "
+                    "JOIN vendors AS v ON v.vendor_id = i.vendor_id "
+                    "WHERE v.vendor_name = :vname "
+                    "AND i.invoice_date BETWEEN :eff AND :exp "
+                    "AND i.currency IS NOT NULL AND TRIM(i.currency) != ''"
+                ),
+                {"vname": vendor_name, "eff": eff_param, "exp": exp_param},
+            ).fetchall()
+            return sorted({str(r[0]) for r in rows if r and r[0] and str(r[0]) != contract_currency})
+    except Exception:
+        return []
+
+
 def _run_line_item_reconciliation(engine, dialect: str, cap_term: dict) -> tuple[str, dict, str] | None:
-    """Execute read-only invoice_line_items reconciliation when structured line items exist."""
+    """Execute read-only invoice_line_items (and aggregate-cap) reconciliation when applicable."""
     if engine is None:
         return None
     vendor_name = cap_term["vendor_name"]
     eff = cap_term["effective_date"]
     exp = cap_term["expiry_date"]
     vendor_sql = vendor_name.replace("'", "''")
+    has_agg_cap = (cap_term.get("contract_modifiers") or {}).get("aggregate_cap") is not None
     line_sql = (
         "SELECT li.invoice_id, li.vendor_id, li.invoice_date, li.category, "
         "li.quantity, li.unit_rate, li.amount, li.recipient_name "
@@ -379,34 +412,50 @@ def _run_line_item_reconciliation(engine, dialect: str, cap_term: dict) -> tuple
         f"AND li.invoice_date BETWEEN '{eff}' AND '{exp}' "
         "ORDER BY li.invoice_date, li.line_id"
     )
+    inv_sql = (
+        "SELECT i.invoice_id, i.vendor_id, i.invoice_date, i.amount_due "
+        "FROM invoices AS i "
+        "JOIN vendors AS v ON v.vendor_id = i.vendor_id "
+        f"WHERE v.vendor_name = '{vendor_sql}' "
+        f"AND i.invoice_date BETWEEN '{eff}' AND '{exp}' "
+        "ORDER BY i.invoice_date, i.invoice_id"
+    )
     try:
         validate_sql_query(line_sql, dialect=dialect)
+        validate_sql_query(inv_sql, dialect=dialect)
         is_sqlite = dialect == "sqlite"
         eff_param = str(eff)[:10] if is_sqlite else date.fromisoformat(str(eff)[:10])
         exp_param = str(exp)[:10] if is_sqlite else date.fromisoformat(str(exp)[:10])
         with engine.connect() as conn:
-            line_rows = [
-                dict(r)
-                for r in conn.execute(
-                    text("""
-                        SELECT li.invoice_id, li.vendor_id, li.invoice_date, li.category,
-                               li.quantity, li.unit_rate, li.amount, li.recipient_name
-                        FROM invoice_line_items AS li
-                        JOIN vendors AS v ON v.vendor_id = li.vendor_id
-                        WHERE v.vendor_name = :vname
-                          AND li.invoice_date BETWEEN :eff AND :exp
-                        ORDER BY li.invoice_date, li.line_id
-                    """),
-                    {"vname": vendor_name, "eff": eff_param, "exp": exp_param},
-                ).mappings().all()
-            ]
-            if not line_rows:
+            has_li_curr = _table_has_column(conn, dialect, "invoice_line_items", "currency")
+            has_inv_curr = _table_has_column(conn, dialect, "invoices", "currency")
+            li_curr_sel = ", li.currency" if has_li_curr else ""
+            inv_curr_sel = ", i.currency" if has_inv_curr else ""
+            try:
+                line_rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        text(f"""
+                            SELECT li.invoice_id, li.vendor_id, li.invoice_date, li.category,
+                                   li.quantity, li.unit_rate, li.amount{li_curr_sel}, li.recipient_name
+                            FROM invoice_line_items AS li
+                            JOIN vendors AS v ON v.vendor_id = li.vendor_id
+                            WHERE v.vendor_name = :vname
+                              AND li.invoice_date BETWEEN :eff AND :exp
+                            ORDER BY li.invoice_date, li.line_id
+                        """),
+                        {"vname": vendor_name, "eff": eff_param, "exp": exp_param},
+                    ).mappings().all()
+                ]
+            except Exception:
+                line_rows = []
+            if not line_rows and not has_agg_cap:
                 return None
             inv_rows = [
                 dict(r)
                 for r in conn.execute(
-                    text("""
-                        SELECT i.invoice_id, i.vendor_id, i.invoice_date, i.amount_due
+                    text(f"""
+                        SELECT i.invoice_id, i.vendor_id, i.invoice_date, i.amount_due{inv_curr_sel}
                         FROM invoices AS i
                         JOIN vendors AS v ON v.vendor_id = i.vendor_id
                         WHERE v.vendor_name = :vname
@@ -420,11 +469,14 @@ def _run_line_item_reconciliation(engine, dialect: str, cap_term: dict) -> tuple
         logger.warning("Line-item reconciliation skipped for '%s': %s", vendor_name, exc)
         return None
 
+    trace_sql = line_sql if line_rows else inv_sql
+
     contract_spec = {
         "vendor_name": vendor_name,
         "effective_date": eff,
         "expiry_date": exp,
         "monthly_cap": cap_term["monthly_cap_inr"],
+        "currency": cap_term.get("currency", ""),
         "obligation_type": cap_term.get("obligation_type", "hard_cap"),
         "contract_modifiers": cap_term.get("contract_modifiers") or {},
         "cap_tiers": [
@@ -433,11 +485,15 @@ def _run_line_item_reconciliation(engine, dialect: str, cap_term: dict) -> tuple
         ],
     }
     recon = reconcile_contract_ledger(contract_spec, inv_rows, line_rows)
+    if recon.get("currency_mismatch"):
+        return "CURRENCY_MISMATCH", recon, trace_sql
     records = recon["monthly_records"]
     breach_rows = [r for r in records if r["is_breach"]]
     currency = cap_term.get("currency", "INR")
     ob_type = cap_term.get("obligation_type", "hard_cap")
     fp_eliminated = recon["false_positives_eliminated"]
+    cpi_breach_months = int(recon.get("cpi_breach_months") or 0)
+    renewal_cutoff_alerts = list(recon.get("renewal_cutoff_alerts") or [])
 
     breach_months = [r["month"] for r in breach_rows]
     excesses = [float(r["reconciled_excess"]) for r in breach_rows]
@@ -466,6 +522,8 @@ def _run_line_item_reconciliation(engine, dialect: str, cap_term: dict) -> tuple
         "naive_breach_months": recon["naive_breach_months"],
         "false_positives_eliminated": fp_eliminated,
         "aggregate_breach": recon["aggregate_breach"],
+        "cpi_breach_months": cpi_breach_months,
+        "renewal_cutoff_alerts": renewal_cutoff_alerts,
     }
 
     if breach_rows:
@@ -497,7 +555,7 @@ def _run_line_item_reconciliation(engine, dialect: str, cap_term: dict) -> tuple
         f"- Line-item reconciliation detail: {detail_summary}\n"
         f"RISK_LEVEL: {risk_level}"
     )
-    return analysis, cap_breach_result, line_sql
+    return analysis, cap_breach_result, trace_sql
 
 
 def _monthly_cap_response(
@@ -526,9 +584,37 @@ def _monthly_cap_response(
                     "Supply an approved month-splitting or daily proration policy for mid-month cap transitions."
                 ),
             )
+        mismatched = _find_invoice_currency_mismatch(engine, dialect, cap_term)
+        if mismatched:
+            return _review_response(
+                state,
+                reason=(
+                    f"Invoice currency {mismatched} does not match contract cap currency "
+                    f"{cap_term.get('currency', 'INR')}. Proviso refuses cross-currency cap math without FX terms."
+                ),
+                attempted_queries=[],
+                reason_code="currency_mismatch",
+                recommended_action=(
+                    "Re-upload invoices with matching contract currency or supply documented FX conversion rates."
+                ),
+            )
         validate_sql_query(sql_query, dialect=dialect)
         recon_outcome = _run_line_item_reconciliation(engine, dialect, cap_term)
         if recon_outcome is not None:
+            if recon_outcome[0] == "CURRENCY_MISMATCH":
+                recon_info = recon_outcome[1]
+                return _review_response(
+                    state,
+                    reason=(
+                        f"Invoice/line-item currency {recon_info.get('mismatched_currencies')} does not match "
+                        f"contract currency {recon_info.get('contract_currency')}."
+                    ),
+                    attempted_queries=[recon_outcome[2]],
+                    reason_code="currency_mismatch",
+                    recommended_action=(
+                        "Verify currency denominations on uploaded invoices against the contract currency before compliance math."
+                    ),
+                )
             analysis, cap_breach_result, line_sql = recon_outcome
             executed_queries = [sql_query, line_sql]
             sql_res_preview = str(cap_breach_result)[:2000]
@@ -680,6 +766,29 @@ def _build_standard_metric_query(
             "WHERE v.vendor_name = {vendor_literal} GROUP BY v.vendor_name"
         )
 
+    monthly_totals_match = re.search(
+        r"\binvoice\s+totals?\s+(?:for\s+)?(.+?)\s+by\s+month[?.]?$|"
+        r"\bmonthly\s+invoice\s+totals?\s+(?:for\s+)?(.+?)[?.]?$",
+        query,
+        re.IGNORECASE,
+    )
+    if sql_query is None and monthly_totals_match:
+        vendor_name = next((g for g in monthly_totals_match.groups() if g), None)
+        finding_label = "Monthly invoice totals"
+        month_expr = (
+            "strftime('%Y-%m', i.invoice_date)"
+            if dialect == "sqlite"
+            else "TO_CHAR(DATE_TRUNC('month', i.invoice_date), 'YYYY-MM')"
+        )
+        sql_query = (
+            f"SELECT v.vendor_name, {month_expr} AS invoice_month, "
+            "COUNT(*) AS invoice_count, SUM(i.amount_due) AS monthly_invoiced "
+            "FROM invoices AS i JOIN vendors AS v ON v.vendor_id = i.vendor_id "
+            "WHERE v.vendor_name = {vendor_literal} "
+            f"GROUP BY v.vendor_name, {month_expr} "
+            "ORDER BY invoice_month"
+        )
+
     vendor_name = _normalise_vendor_literal(vendor_name)
     if not vendor_name or not sql_query:
         return None
@@ -754,6 +863,15 @@ def _standard_metric_response(
     }
 
 
+def _extract_numeric_cap(term: dict) -> int | None:
+    raw_amt = term.get("monthly_cap_amount")
+    if raw_amt is None:
+        raw_amt = term.get("monthly_cap_inr")
+    if isinstance(raw_amt, bool) or not isinstance(raw_amt, (int, float)):
+        return None
+    return int(raw_amt)
+
+
 def _build_monthly_cap_sql(contract_cap_terms: list[dict], dialect: str) -> tuple[str, dict]:
     if not contract_cap_terms:
         raise ValueError("No contract cap terms supplied.")
@@ -780,9 +898,9 @@ def _build_monthly_cap_sql(contract_cap_terms: list[dict], dialect: str) -> tupl
 
     unique_amounts: set[int] = set()
     for t in contract_cap_terms:
-        raw_amt = t.get("monthly_cap_amount") or t.get("monthly_cap_inr")
-        if isinstance(raw_amt, (int, float)):
-            unique_amounts.add(int(raw_amt))
+        cap_val = _extract_numeric_cap(t)
+        if cap_val is not None:
+            unique_amounts.add(cap_val)
     if not unique_amounts:
         raise ValueError("Monthly cap evidence lacks a numeric cap.")
 
@@ -822,10 +940,9 @@ def _build_monthly_cap_sql(contract_cap_terms: list[dict], dialect: str) -> tupl
 
     tiers_dict: dict[tuple[str, str], int] = {}
     for term in contract_cap_terms:
-        raw_amt = term.get("monthly_cap_amount") or term.get("monthly_cap_inr")
-        if not isinstance(raw_amt, (int, float)):
+        amt = _extract_numeric_cap(term)
+        if amt is None:
             raise ValueError("Monthly cap tier lacks a numeric amount.")
-        amt = int(raw_amt)
         ps = str(term.get("period_start"))
         pe = str(term.get("period_end"))
         tiers_dict[(ps, pe)] = amt

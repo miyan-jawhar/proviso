@@ -160,3 +160,14 @@ class FinanceAgentSafetyTests(unittest.TestCase):
         query = "What is the average invoice amount for Davis and Sons; DROP TABLE invoices?"
 
         self.assertIsNone(_build_standard_metric_query(query, "sqlite"))
+
+    def test_monthly_invoice_totals_template_runs_without_llm(self):
+        llm = _SequenceFinanceLLM([])
+        node = create_finance_node(llm, get_settings().database_readonly_url)
+
+        result = node(_state("Show me invoice totals for Davis and Sons by month"))
+
+        self.assertIn("GROUP BY v.vendor_name, strftime('%Y-%m', i.invoice_date)", result["sql_queries"][0])
+        self.assertIn("Davis and Sons", result["messages"][0]["content"])
+        self.assertEqual(result["review_escalations"], [])
+        self.assertEqual(llm.prompts, [])

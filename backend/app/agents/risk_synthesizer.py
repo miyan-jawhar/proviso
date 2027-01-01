@@ -122,6 +122,27 @@ def create_risk_synthesizer_node(llm=None):
                 "citations": [s.get("filename") for s in cited_sources if s.get("filename")],
             })
 
+        # Extended CPI escalation & renewal-notice dimensions (if evaluated)
+        if cap_breach:
+            cpi_months = int(cap_breach.get("cpi_breach_months") or 0)
+            if cpi_months > 0:
+                dimensions.append({
+                    "dimension": "CPI Escalation Compliance",
+                    "severity": "HIGH",
+                    "finding": f"{cpi_months} billing month(s) exceeded contractual annual CPI escalation ceiling.",
+                    "evidence_type": "deterministic_line_item_sql",
+                    "citations": [s.get("filename") for s in cited_sources if s.get("filename")],
+                })
+            cutoff_alerts = cap_breach.get("renewal_cutoff_alerts") or []
+            if cutoff_alerts:
+                dimensions.append({
+                    "dimension": "Renewal Notice Window",
+                    "severity": "MEDIUM",
+                    "finding": f"Invoices dated inside or past non-renewal cutoff window: {', '.join(cutoff_alerts[:4])}.",
+                    "evidence_type": "deterministic_sql",
+                    "citations": [s.get("filename") for s in cited_sources if s.get("filename")],
+                })
+
         # GDPR / data-protection dimension
         gdpr_risk = _detect_gdpr_risk(legal_findings)
         if gdpr_risk is not None:
@@ -255,6 +276,20 @@ def _detect_gdpr_risk(legal_text: str) -> dict | None:
             "evidence_type": "rag_legal",
             "citations": [],
         }
+    if (
+        "risk_level: medium" in scoped
+        or (
+            "unverified/missing sub-clauses:" in scoped
+            and "unverified/missing sub-clauses: none" not in scoped
+        )
+    ):
+        return {
+            "dimension": "GDPR / Data Protection",
+            "severity": "MEDIUM",
+            "finding": "Data-protection terms referenced, but Article 28 DPA sub-clauses are incomplete.",
+            "evidence_type": "rag_legal",
+            "citations": [],
+        }
     if any(phrase in scoped for phrase in (
         "contains gdpr", "gdpr/data-protection language", "gdpr compliant",
         "data protection clause present", "risk_level: low",
@@ -340,6 +375,10 @@ def _build_recommended_actions(
                         "URGENT: Engage vendor for overpayment recovery; "
                         "escalate to Finance and Legal for contract remediation."
                     )
+            elif "CPI Escalation" in dimension:
+                actions.append(
+                    "Dispute unauthorized unit-rate increases exceeding contractual CPI escalation cap."
+                )
             elif "GDPR" in dimension:
                 actions.append(
                     "URGENT: Require vendor to provide or execute a Data Processing Agreement "
@@ -354,6 +393,10 @@ def _build_recommended_actions(
             if "GDPR" in dimension:
                 actions.append(
                     "Request vendor's data protection policy and DPA template within 30 days."
+                )
+            elif "Renewal" in dimension:
+                actions.append(
+                    "Issue written non-renewal or renegotiation notice prior to contract rollover cutoff."
                 )
     if not actions:
         actions.append(

@@ -59,3 +59,14 @@ class GeminiProviderTests(unittest.TestCase):
 
         self.assertEqual(result, "fallback response")
         fallback.invoke.assert_called_once_with("test prompt")
+
+    def test_deadline_exceeded_uses_fallback_and_respects_timeout_setting(self):
+        primary = unittest.mock.Mock()
+        fallback = unittest.mock.Mock()
+        primary.invoke.side_effect = [RuntimeError("504 DEADLINE_EXCEEDED"), "recovered"]
+        fallback.invoke.side_effect = RuntimeError("503 UNAVAILABLE")
+
+        result = GeminiFailoverLLM(primary, fallback, retry_delay=0.0).invoke("q")
+        self.assertEqual(result, "recovered")
+        self.assertEqual(primary.invoke.call_count, 2)
+        self.assertEqual(fallback.invoke.call_count, 1)
