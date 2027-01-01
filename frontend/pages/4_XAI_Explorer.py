@@ -293,6 +293,13 @@ with tab5:
         "and triggering an immediate re-audit."
     )
     if render_inline_login("xai_hitl"):
+        last_hitl = st.session_state.pop("last_hitl_resolution", None)
+        if isinstance(last_hitl, dict):
+            st.success(last_hitl.get("note", "Alias approved."))
+            if last_hitl.get("rerun_answer"):
+                with st.container(border=True):
+                    st.markdown("**Re-Audit Result**")
+                    st.markdown(last_hitl["rerun_answer"])
         is_admin = st.session_state.get("user_role") == "admin"
         if not is_admin:
             st.info(
@@ -353,9 +360,10 @@ with tab5:
                                     },
                                 )
                                 if res:
-                                    st.success(res.get("resolution_note", "Alias approved."))
-                                    if res.get("rerun_result"):
-                                        st.markdown(res["rerun_result"].get("answer", ""))
+                                    st.session_state["last_hitl_resolution"] = {
+                                        "note": res.get("resolution_note", "Alias approved."),
+                                        "rerun_answer": (res.get("rerun_result") or {}).get("answer", ""),
+                                    }
                                     st.rerun()
                         with b2:
                             if st.button("Dismiss Escalation", key=f"dismiss_btn_{rid}"):

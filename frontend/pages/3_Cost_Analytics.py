@@ -68,6 +68,13 @@ if len(available_currencies) > 1:
 else:
     selected_currency = available_currencies[0]
 
+for mismatch in overview.get("currency_mismatches") or []:
+    st.warning(
+        f"Currency mismatch for **{mismatch.get('vendor_name', 'vendor')}**: "
+        f"contract uses `{mismatch.get('contract_currency')}` while invoices carry "
+        f"`{', '.join(mismatch.get('mismatched_currencies') or [])}`; held out of cap math."
+    )
+
 scoped_totals = totals_by_currency.get(selected_currency, overview.get("totals", {}))
 total_spend = float(scoped_totals.get("total_invoiced", 0.0))
 paid_total = float(scoped_totals.get("paid", 0.0))
@@ -208,8 +215,9 @@ if not monthly_vendor.empty:
         if "currency" not in breach_months.columns:
             breach_months["currency"] = "INR"
         cap_df = (
-            breach_months.groupby(["vendor_id", "vendor_name", "currency", "monthly_cap"], as_index=False)
+            breach_months.groupby(["vendor_id", "vendor_name", "currency"], as_index=False)
             .agg(
+                monthly_cap=("monthly_cap", "max"),
                 breach_months=("month", "count"),
                 highest_monthly_invoiced=("monthly_invoiced", "max"),
                 overpayment=("excess", "sum"),

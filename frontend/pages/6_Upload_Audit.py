@@ -46,6 +46,30 @@ col_contract, col_invoices = st.columns(2)
 
 _MAX_CLIENT_BYTES = 10 * 1024 * 1024
 
+
+def _post_authenticated(
+    path: str,
+    *,
+    headers: dict[str, str],
+    action_label: str,
+    **kwargs,
+) -> dict | None:
+    """Execute authenticated POST, clearing stale JWT on 401 before rerunning."""
+    try:
+        resp = requests.post(f"{API_URL}{path}", headers=headers, **kwargs)
+        if resp.status_code == 401:
+            st.session_state["auth_token"] = None
+            st.warning("Session expired — please sign in again.")
+            st.rerun()
+            return None
+        if resp.status_code == 200:
+            return resp.json()
+        st.error(f"{action_label} failed ({resp.status_code}): {resp.text[:300]}")
+    except requests.RequestException as exc:
+        st.error(f"Backend unreachable: {exc}")
+    return None
+
+
 with col_contract:
     with st.container(border=True):
         st.subheader("1. Contract Ingestion (ChromaDB)")
@@ -68,26 +92,21 @@ with col_contract:
 
         if st.button("Index Contract into ChromaDB", type="primary", disabled=uploaded_contract is None or oversize_contract):
             with st.spinner("Extracting clauses, term dates, and embeddings..."):
-                try:
-                    resp = requests.post(
-                        f"{API_URL}/contracts/ingest",
-                        files={"file": (uploaded_contract.name, uploaded_contract.getvalue())},
-                        data={"vendor_name": vendor_override, "currency": currency_choice},
-                        headers=headers,
-                        timeout=120,
+                info = _post_authenticated(
+                    "/contracts/ingest",
+                    headers=headers,
+                    action_label="Ingestion",
+                    files={"file": (uploaded_contract.name, uploaded_contract.getvalue())},
+                    data={"vendor_name": vendor_override, "currency": currency_choice},
+                    timeout=120,
+                )
+                if info:
+                    st.session_state["last_uploaded_vendor"] = info["vendor_name"]
+                    st.session_state["last_ingest_info"] = info
+                    st.success(
+                        f"Indexed **{info['chunks_indexed']}** chunks for **{info['vendor_name']}** "
+                        f"({info['pages_extracted']} page(s))."
                     )
-                    if resp.status_code == 200:
-                        info = resp.json()
-                        st.session_state["last_uploaded_vendor"] = info["vendor_name"]
-                        st.session_state["last_ingest_info"] = info
-                        st.success(
-                            f"Indexed **{info['chunks_indexed']}** chunks for **{info['vendor_name']}** "
-                            f"({info['pages_extracted']} page(s))."
-                        )
-                    else:
-                        st.error(f"Ingestion failed ({resp.status_code}): {resp.text[:300]}")
-                except requests.RequestException as exc:
-                    st.error(f"Backend unreachable: {exc}")
 
         if "last_ingest_info" in st.session_state:
             info = st.session_state["last_ingest_info"]
@@ -104,10 +123,10 @@ with col_contract:
 
 with col_invoices:
     with st.container(border=True):
-        st.subheader("2. Invoice Ledger Upload (SQL)")
+        st.subheader("2. Invoice Ledger Upload (CSV or PDF)")
         st.caption(
-            "Supports `invoice_ref` to group multiple line items under one invoice plus "
-            "`category`, `quantity`, `unit_rate`, and `recipient_name` for deterministic reconciliation."
+            "Upload structured CSVs (`invoice_ref`, `currency`, `category`, `quantity`, `unit_rate`, `recipient_name`) "
+            "or vendor PDF invoices (table geometry + CPU RapidOCR for scans, currency check, and total reconciliation)."
         )
         sample_vendor = st.session_state.get("last_uploaded_vendor", "Acme Cloud Holdings Inc.")
         sample_csv = (
@@ -122,30 +141,37 @@ with col_invoices:
             file_name="sample_invoices.csv",
             mime="text/csv",
         )
-        uploaded_csv = st.file_uploader("Upload Invoice CSV (max 10 MB)", type=["csv"], key="invoice_csv_uploader")
-        oversize_csv = uploaded_csv is not None and len(uploaded_csv.getvalue()) > _MAX_CLIENT_BYTES
-        if oversize_csv:
-            st.error("Selected CSV exceeds the 10 MB upload limit.")
-        if st.button("Load Invoices into SQL Ledger", disabled=uploaded_csv is None or oversize_csv):
-            with st.spinner("Validating and inserting invoice rows..."):
-                try:
-                    resp = requests.post(
-                        f"{API_URL}/invoices/upload",
-                        files={"file": (uploaded_csv.name, uploaded_csv.getvalue())},
-                        data={"default_vendor_name": sample_vendor},
-                        headers=headers,
-                        timeout=30,
+        uploaded_inv = st.file_uploader(
+            "Upload Invoice (.csv or .pdf, max 10 MB)",
+            type=["csv", "pdf"],
+            key="invoice_csv_uploader",
+        )
+        oversize_inv = uploaded_inv is not None and len(uploaded_inv.getvalue()) > _MAX_CLIENT_BYTES
+        if oversize_inv:
+            st.error("Selected invoice exceeds the 10 MB upload limit.")
+        if st.button("Load Invoices into SQL Ledger", disabled=uploaded_inv is None or oversize_inv):
+            is_pdf_invoice = Path(uploaded_inv.name).suffix.lower() == ".pdf"
+            endpoint = "/invoices/ingest-pdf" if is_pdf_invoice else "/invoices/upload"
+            spinner_msg = (
+                "Extracting and reconciling PDF invoice line items..."
+                if is_pdf_invoice
+                else "Validating and inserting invoice rows..."
+            )
+            with st.spinner(spinner_msg):
+                res = _post_authenticated(
+                    endpoint,
+                    headers=headers,
+                    action_label="Upload",
+                    files={"file": (uploaded_inv.name, uploaded_inv.getvalue())},
+                    data={"default_vendor_name": sample_vendor},
+                    timeout=30,
+                )
+                if res:
+                    st.success(
+                        f"Inserted **{res['inserted_invoices']}** invoices "
+                        f"({res.get('inserted_line_items', 0)} line items) for: "
+                        + ", ".join(res["vendors_updated"])
                     )
-                    if resp.status_code == 200:
-                        res = resp.json()
-                        st.success(
-                            f"Inserted **{res['inserted_invoices']}** invoices for: "
-                            + ", ".join(res["vendors_updated"])
-                        )
-                    else:
-                        st.error(f"Upload failed ({resp.status_code}): {resp.text[:300]}")
-                except requests.RequestException as exc:
-                    st.error(f"Backend unreachable: {exc}")
 
 st.divider()
 st.subheader("3. Run Cross-Domain Compliance Audit")
@@ -160,19 +186,15 @@ st.caption(f"Audit query: `{audit_query}`")
 
 if st.button("Run Live 3-Agent Audit", type="primary"):
     with st.spinner("Executing supervisor -> legal_agent -> finance_agent -> risk_synthesizer..."):
-        try:
-            resp = requests.post(
-                f"{API_URL}/query",
-                json={"query": audit_query},
-                headers=headers,
-                timeout=120,
-            )
-            if resp.status_code == 200:
-                st.session_state["last_upload_audit"] = (audit_query, resp.json())
-            else:
-                st.error(f"Audit failed ({resp.status_code}): {resp.text[:300]}")
-        except requests.RequestException as exc:
-            st.error(f"Backend unreachable: {exc}")
+        audit_payload = _post_authenticated(
+            "/query",
+            headers=headers,
+            action_label="Audit",
+            json={"query": audit_query},
+            timeout=120,
+        )
+        if audit_payload:
+            st.session_state["last_upload_audit"] = (audit_query, audit_payload)
 
 if "last_upload_audit" in st.session_state:
     q_text, audit_res = st.session_state["last_upload_audit"]

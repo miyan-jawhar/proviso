@@ -515,6 +515,15 @@ def test_live_fastapi_unmocked_ui_pages():
                     assert not proof_at.exception
                     md_all = "\n".join(el.value for el in proof_at.markdown)
                     assert "CRITICAL" in md_all
+
+                    # Also verify "Show me invoice totals ... by month" runs deterministically without LLM
+                    q_sel = next(s for s in proof_at.selectbox if s.key == "audit_query_select")
+                    q_sel.set_value("Show me invoice totals for Unmocked UI Vendor Inc. by month").run()
+                    audit_btn = next(b for b in proof_at.button if b.key == "run_audit_btn")
+                    audit_btn.click().run()
+                    assert not proof_at.exception
+                    md_totals = "\n".join(el.value for el in proof_at.markdown)
+                    assert "Monthly invoice totals" in md_totals
                 finally:
                     api_client.API_URL = orig_api_url
         finally:
@@ -530,3 +539,153 @@ def test_live_fastapi_unmocked_ui_pages():
                 else:
                     os.environ[k] = val
             get_settings.cache_clear()
+
+
+def test_chat_timeout_and_proof_view_null_cap_and_hitl_rerun_display():
+    import requests as req_lib
+
+    # 1. 1_Chat.py handles ReadTimeout gracefully and renders metadata after 200 submit
+    chat_at = AppTest.from_file(str(PAGES_DIR / "1_Chat.py"), default_timeout=20)
+    chat_at.session_state["auth_token"] = "test-access-token"
+    chat_at.session_state["username"] = "admin"
+    chat_at.session_state["user_role"] = "admin"
+
+    def _timeout_post(*_a, **_kw):
+        raise req_lib.exceptions.ReadTimeout("Simulated 120s timeout")
+
+    with patch("requests.get", side_effect=_mock_get), \
+         patch("requests.post", side_effect=_timeout_post):
+        chat_at.run()
+        chat_at.chat_input[0].set_value("Check Acme timeout").run()
+    assert not chat_at.exception
+    assert any("Request failed" in e.value for e in chat_at.error)
+
+    chat_ok = AppTest.from_file(str(PAGES_DIR / "1_Chat.py"), default_timeout=20)
+    chat_ok.session_state["auth_token"] = "test-access-token"
+    chat_ok.session_state["username"] = "admin"
+    chat_ok.session_state["user_role"] = "admin"
+    ok_payload = {
+        "answer": "CRITICAL breach on Acme",
+        "cited_sources": [{"filename": "acme.pdf", "page_number": 2, "vendor_name": "Acme", "relevance_score": 0.91}],
+        "sql_queries": ["SELECT 1"],
+        "agent_trace": [{"agent": "legal_agent", "action": "Checked cap"}],
+        "iterations": 2,
+        "review_escalations": [],
+        "risk_scorecard": {"overall_severity": "CRITICAL", "synthesis_method": "deterministic", "risk_dimensions": [], "recommended_actions": []},
+    }
+    with patch("requests.get", side_effect=_mock_get), \
+         patch("requests.post", return_value=_FakeResponse(ok_payload)):
+        chat_ok.run()
+        chat_ok.chat_input[0].set_value("Audit Acme").run()
+    assert not chat_ok.exception
+    assert any("Risk Scorecard — CRITICAL" in ex.label for ex in chat_ok.expander)
+
+    # 2. 5_Proof_View.py renders $0 instead of $nan when mixed with contractless vendors (monthly_cap=None)
+    def _null_cap_get(url: str, **kwargs):
+        if url.endswith("/analytics/vendors"):
+            return _FakeResponse([{
+                "vendor_id": 500,
+                "vendor_name": "Contractless Null Cap Co",
+                "has_contract": False,
+                "contract_number": "Unknown",
+                "contract_type": "uncontracted",
+                "effective_date": None,
+                "expiry_date": None,
+                "monthly_cap": None,
+                "currency": "USD",
+                "late_fee_pct": None,
+                "include_gdpr": None,
+                "filename": "Unknown",
+            }])
+        if url.endswith("/analytics/cost-overview"):
+            return _FakeResponse({
+                "totals": {"total_invoiced": 0.0, "paid": 0.0, "overdue": 0.0, "pending": 0.0},
+                "monthly_vendor_records": [],
+                "average_invoice_by_vendor": {},
+            })
+        return _mock_get(url, **kwargs)
+
+    proof_null = AppTest.from_file(str(PAGES_DIR / "5_Proof_View.py"), default_timeout=20)
+    proof_null.session_state["auth_token"] = "test-access-token"
+    proof_null.session_state["username"] = "admin"
+    proof_null.session_state["user_role"] = "admin"
+    with patch("requests.get", side_effect=_null_cap_get):
+        proof_null.run()
+    assert not proof_null.exception
+    proof_metrics = {m.label: m.value for m in proof_null.metric}
+    assert proof_metrics.get("Monthly contract cap") == "$0"
+    assert "nan" not in str(proof_metrics.get("Monthly contract cap", "")).lower()
+
+    # 3. 4_XAI_Explorer.py preserves HITL resolution banner across st.rerun()
+    xai_at = AppTest.from_file(str(PAGES_DIR / "4_XAI_Explorer.py"), default_timeout=20)
+    xai_at.session_state["auth_token"] = "test-access-token"
+    xai_at.session_state["username"] = "admin"
+    xai_at.session_state["user_role"] = "admin"
+    approve_payload = {
+        "review_id": 7,
+        "status": "APPROVED_ALIAS",
+        "resolution_note": "Mapped alias 'Alpha Cloud' -> 'Alpha Cloud Holdings Inc.'",
+        "rerun_result": {"answer": "Re-audit complete: LOW risk after overtime reconciliation."},
+    }
+    with patch("requests.get", side_effect=_mock_get), \
+         patch("requests.post", return_value=_FakeResponse(approve_payload)):
+        xai_at.run()
+        approve_btn = next(b for b in xai_at.button if b.key == "approve_btn_7")
+        approve_btn.click().run()
+    assert not xai_at.exception
+    assert any("Mapped alias 'Alpha Cloud'" in s.value for s in xai_at.success)
+    assert any("LOW risk after overtime reconciliation" in m.value for m in xai_at.markdown)
+
+    # 4. 5_Proof_View.py surfaces currency_mismatch instead of green compliance banner
+    def _mm_get(url: str, **kwargs):
+        if url.endswith("/analytics/vendors"):
+            return _FakeResponse([{
+                "vendor_id": 600,
+                "vendor_name": "FX Mismatch Vendor",
+                "has_contract": True,
+                "contract_number": "UPL-0600",
+                "contract_type": "uploaded",
+                "effective_date": "2025-01-01",
+                "expiry_date": "2025-12-31",
+                "monthly_cap": 1000.0,
+                "currency": "USD",
+                "late_fee_pct": 0.0,
+                "include_gdpr": True,
+                "filename": "fx.txt",
+            }])
+        if url.endswith("/analytics/cost-overview"):
+            return _FakeResponse({
+                "totals": {"total_invoiced": 25000.0, "paid": 25000.0, "overdue": 0.0, "pending": 0.0},
+                "monthly_vendor_records": [],
+                "currency_mismatches": [{
+                    "vendor_id": 600,
+                    "vendor_name": "FX Mismatch Vendor",
+                    "contract_currency": "USD",
+                    "mismatched_currencies": ["INR"],
+                }],
+                "average_invoice_by_vendor": {},
+            })
+        return _mock_get(url, **kwargs)
+
+    proof_mm = AppTest.from_file(str(PAGES_DIR / "5_Proof_View.py"), default_timeout=20)
+    proof_mm.session_state["auth_token"] = "test-access-token"
+    proof_mm.session_state["username"] = "admin"
+    proof_mm.session_state["user_role"] = "admin"
+    with patch("requests.get", side_effect=_mm_get):
+        proof_mm.run()
+    assert not proof_mm.exception
+    assert any("Currency mismatch" in w.value for w in proof_mm.warning)
+    assert not any("exceeds the cap" in s.value for s in proof_mm.success)
+
+    # 5. 6_Upload_Audit.py clears expired auth_token on 401 cleanly
+    up_at = AppTest.from_file(str(PAGES_DIR / "6_Upload_Audit.py"), default_timeout=20)
+    up_at.session_state["auth_token"] = "expired-token"
+    up_at.session_state["username"] = "admin"
+    up_at.session_state["user_role"] = "admin"
+    with patch("requests.get", side_effect=_mock_get), \
+         patch("requests.post", return_value=_FakeResponse({"detail": "Expired"}, status_code=401)):
+        up_at.run()
+        run_btn = next(b for b in up_at.button if "Run Live 3-Agent Audit" in b.label)
+        run_btn.click().run()
+    assert not up_at.exception
+    assert up_at.session_state["auth_token"] is None

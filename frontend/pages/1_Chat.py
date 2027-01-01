@@ -295,6 +295,11 @@ if query:
                         "query_text": query,
                         "metadata": metadata,
                     })
+                    st.rerun()
+                elif resp.status_code == 401:
+                    st.session_state.auth_token = None
+                    st.warning("Session expired. Please sign in again.")
+                    st.rerun()
                 else:
                     error_msg = f"⚠️ Backend returned {resp.status_code}: {resp.text}"
                     st.error(error_msg)
@@ -313,6 +318,12 @@ if query:
                 st.warning(fallback)
                 st.session_state.chat_history.append({
                     "role": "assistant", "content": fallback
+                })
+            except requests.RequestException as exc:
+                err_msg = f"⚠️ Request failed: {exc}"
+                st.error(err_msg)
+                st.session_state.chat_history.append({
+                    "role": "assistant", "content": err_msg
                 })
 
 # ── Sidebar ────────────────────────────────────────────────────────

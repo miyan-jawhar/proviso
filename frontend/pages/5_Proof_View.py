@@ -58,7 +58,8 @@ eff_raw = contract.get("effective_date")
 exp_raw = contract.get("expiry_date")
 effective_date = pd.Timestamp(eff_raw) if pd.notna(eff_raw) and eff_raw else None
 expiry_date = pd.Timestamp(exp_raw) if pd.notna(exp_raw) and exp_raw else None
-monthly_cap = float(contract.get("monthly_cap") or 0.0)
+cap_raw = contract.get("monthly_cap")
+monthly_cap = float(cap_raw) if pd.notna(cap_raw) else 0.0
 currency_code = str(contract.get("currency") or "INR")
 currency_sym = currency_symbol(currency_code)
 
@@ -73,8 +74,14 @@ monthly["decision"] = (
     else (monthly["excess"].gt(0).map({True: "Breach", False: "Within cap"}) if not monthly.empty else [])
 )
 breaches = monthly.loc[monthly["decision"] == "Breach"].copy() if not monthly.empty else pd.DataFrame()
+mismatches_by_vendor = {
+    int(m["vendor_id"]): m
+    for m in (overview_payload.get("currency_mismatches") or [])
+    if m.get("vendor_id") is not None
+}
+vendor_mismatch = mismatches_by_vendor.get(vendor_id)
 fp_eliminated_count = (
-    int(monthly["false_positive_prevented"].sum())
+    int(monthly["false_positive_prevented"].fillna(False).astype(bool).sum())
     if not monthly.empty and "false_positive_prevented" in monthly.columns
     else 0
 )
@@ -114,7 +121,13 @@ with right:
                 f"Line-item algebra prevented {fp_eliminated_count} false-positive retainer alert(s) "
                 "using documented overtime/expense/milestone/recipient allowances."
             )
-        if breaches.empty:
+        if vendor_mismatch:
+            mm_currs = ", ".join(vendor_mismatch.get("mismatched_currencies") or [])
+            st.warning(
+                f"Currency mismatch: invoices carry `{mm_currs}` while contract specifies "
+                f"`{vendor_mismatch.get('contract_currency')}`. Cross-currency cap comparison is withheld."
+            )
+        elif breaches.empty:
             st.success("No contract-valid calendar month exceeds the cap.")
         else:
             st.error(f"Cap exceeded in {len(breaches)} contract-valid calendar month(s).")
